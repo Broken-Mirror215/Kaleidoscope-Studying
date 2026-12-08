@@ -6,6 +6,18 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include "llvm/IR/Value.h"
+#include "llvm/ADT/APFloat.h"
+#include "llvm/IR/Constants.h"
+#include "llvm/IR/LLVMContext.h"
+#include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/Module.h"
+#include "llvm/Support/raw_ostream.h"
+
+
+
+
+
 
 //===----------------------------------------------------------------------===//
 // Lexer
@@ -89,6 +101,7 @@ namespace {
 class ExprAST {
 public:
   virtual ~ExprAST() = default;
+  virtual llvm::Value * codegen() = 0;
 };
 
 /// NumberExprAST - Expression class for numeric literals like "1.0".
@@ -97,6 +110,7 @@ class NumberExprAST : public ExprAST {
 
 public:
   NumberExprAST(double Val) : Val(Val) {}
+  llvm::Value * codegen()  override;
 };
 
 /// VariableExprAST - Expression class for referencing a variable, like "a".
@@ -105,6 +119,7 @@ class VariableExprAST : public ExprAST {
 
 public:
   VariableExprAST(const std::string &Name) : Name(Name) {}
+  llvm::Value * codegen()  override;
 };
 
 /// BinaryExprAST - Expression class for a binary operator.
@@ -116,6 +131,8 @@ public:
   BinaryExprAST(char Op, std::unique_ptr<ExprAST> LHS,
                 std::unique_ptr<ExprAST> RHS)
       : Op(Op), LHS(std::move(LHS)), RHS(std::move(RHS)) {}
+
+  llvm::Value * codegen()  override;
 };
 
 /// CallExprAST - Expression class for function calls.
@@ -127,6 +144,8 @@ public:
   CallExprAST(const std::string &Callee,
               std::vector<std::unique_ptr<ExprAST>> Args)
       : Callee(Callee), Args(std::move(Args)) {}
+  
+  llvm::Value * codegen()  override;
 };
 
 /// PrototypeAST - This class represents the "prototype" for a function,
@@ -141,6 +160,7 @@ public:
       : Name(Name), Args(std::move(Args)) {}
 
   const std::string &getName() const { return Name; }
+  llvm::Function* codegen();
 };
 
 /// FunctionAST - This class represents a function definition itself.
@@ -254,6 +274,7 @@ static std::unique_ptr<ExprAST> ParseIdentifierExpr() {
 ///   ::= identifierexpr
 ///   ::= numberexpr
 ///   ::= parenexpr
+//    解析入口
 static std::unique_ptr<ExprAST> ParsePrimary() {
   switch (CurTok) {
   default:
@@ -362,10 +383,89 @@ static std::unique_ptr<FunctionAST> ParseTopLevelExpr() {
   return nullptr;
 }
 
-/// external ::= 'extern' prototype
+/// external ::= 'extern' prototype 这个是声明部分
 static std::unique_ptr<PrototypeAST> ParseExtern() {
   getNextToken(); // eat extern.
   return ParsePrototype();
+}
+
+
+static std::unique_ptr<llvm::LLVMContext> TheContext; 
+static std::unique_ptr<llvm::Module> TheModule;
+
+llvm::Value* NumberExprAST::codegen() {
+  return llvm::ConstantFP::get(*TheContext,llvm::APFloat(Val));
+}
+
+static std::map<std::string, llvm::Value*> NamedValues;
+static llvm::Value* LogErrorV(const char * message) {
+    LogError(message);
+    return nullptr;
+  }
+
+llvm::Value* VariableExprAST::codegen() {
+    llvm::Value* value = NamedValues[Name];
+    if (!value)
+        return LogErrorV("Unknown varible name");
+    return value;
+}
+
+static std::unique_ptr<llvm::IRBuilder<>> Builder; 
+llvm::Value* BinaryExprAST::codegen() {
+  llvm::Value* left = LHS->codegen();
+  llvm::Value* right = RHS->codegen();
+  if (!left || !right) {
+    return nullptr;
+  }
+  switch(Op) {
+    case '+':
+      return Builder->CreateFAdd(left,right,"sum");
+    case '-':
+      return Builder->CreateFSub(left,right,"diff");
+    case '*':
+      return Builder->CreateFMul(left,right,"product");
+    case '/':
+      return Builder->CreateFDiv(left,right,"quotient");
+    case '<': {
+      llvm::Value* cmp = Builder->CreateFCmpULT(left,right,"cmp");
+      return Builder->CreateUIToFP(cmp,llvm::Type::getDoubleTy(*TheContext),"asdouble");
+    }
+      default:
+      return LogErrorV("Unsupporter binary operatro");
+  }
+}
+
+
+llvm::Value* CallExprAST::codegen() {
+  llvm::Function* fn = TheModule->getFunction(Callee);
+  if (!fn) {
+    return LogErrorV("Unknown function");
+  }
+  if (fn->arg_size() != Args.size()){
+    return LogErrorV("Incorrect number of arguments");
+  }
+  std::vector<llvm::Value*> argValues;
+  for (const auto & arg:Args){
+      llvm::Value* value = arg->codegen();
+      if (!value) 
+        return nullptr;
+      argValues.push_back(value);
+  }
+
+  return Builder->CreateCall(fn,argValues,"calltmp");
+
+}
+
+llvm::Function* PrototypeAST::codegen() {
+  auto * doubleTy = llvm::Type::getDoubleTy(*TheContext);
+  std::vector<llvm::Type*> argTypes(Args.size(),doubleTy);
+  auto* fnType =llvm::FunctionType::get(doubleTy,argTypes,false);
+  auto* fn = llvm::Function::Create(fnType, llvm::Function::ExternalLinkage,Name,TheModule.get());
+
+  for (auto& arg : fn->args()) {
+    arg.setName(Args[arg.getArgNo()]);
+  }
+  return fn;
 }
 
 //===----------------------------------------------------------------------===//
@@ -382,10 +482,10 @@ static void HandleDefinition() {
 }
 
 static void HandleExtern() {
-  if (ParseExtern()) {
-    fprintf(stderr, "Parsed an extern\n");
-  } else {
-    // Skip token for error recovery.
+  if (auto proto = ParseExtern()) {
+    if (auto* fn =proto->codegen()) {
+      fn->print(llvm::errs());
+    }else 
     getNextToken();
   }
 }
@@ -430,10 +530,14 @@ static void MainLoop() {
 int main() {
   // Install standard binary operators.
   // 1 is lowest precedence.
+  TheContext = std::make_unique<llvm::LLVMContext>();
+  TheModule = std::make_unique<llvm::Module>("Kaleidoscope",*TheContext);
+  Builder = std::make_unique<llvm::IRBuilder<>> (*TheContext);
   BinopPrecedence['<'] = 10;
   BinopPrecedence['+'] = 20;
   BinopPrecedence['-'] = 20;
   BinopPrecedence['*'] = 40; // highest.
+  BinopPrecedence['/'] = 40;
 
   // Prime the first token.
   fprintf(stderr, "ready> ");
