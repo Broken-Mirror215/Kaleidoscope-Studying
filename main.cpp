@@ -14,8 +14,15 @@
 #include "llvm/IR/Module.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/IR/Verifier.h"
-
-
+#include "llvm/IR/PassManager.h"
+#include "llvm/Passes/PassBuilder.h"
+#include "llvm/IR/PassInstrumentation.h"
+#include "llvm/Passes/StandardInstrumentations.h"
+#include "llvm/Transforms/InstCombine/InstCombine.h"
+#include "llvm/Transforms/Scalar/Reassociate.h"
+#include "llvm/Transforms/Scalar/GVN.h"
+#include "llvm/Transforms/Scalar/SimplifyCFG.h"
+#include "llvm/Support/TargetSelect.h"
 
 
 
@@ -340,7 +347,7 @@ static std::unique_ptr<ExprAST> ParseExpression() {
   auto LHS = ParsePrimary();
   if (!LHS)
     return nullptr;
-
+ 
   return ParseBinOpRHS(0, std::move(LHS));
 }
 
@@ -419,6 +426,42 @@ llvm::Value* VariableExprAST::codegen() {
 }
 
 static std::unique_ptr<llvm::IRBuilder<>> Builder; 
+
+static std::unique_ptr<llvm::FunctionPassManager> TheFPM;
+static std::unique_ptr<llvm::LoopAnalysisManager> TheLAM;
+static std::unique_ptr<llvm::FunctionAnalysisManager> TheFAM;
+static std::unique_ptr<llvm::CGSCCAnalysisManager> TheCGAM;
+static std::unique_ptr<llvm::ModuleAnalysisManager> TheMAM;
+
+static std::unique_ptr<llvm::PassInstrumentationCallbacks> ThePIC;
+static std::unique_ptr<llvm::StandardInstrumentations> TheSI;
+
+static void InitializeModuleAndManagers() {
+  TheContext = std::make_unique<llvm::LLVMContext>();
+  TheModule = std::make_unique<llvm::Module>("Kaleidoscope",*TheContext);
+  Builder = std::make_unique<llvm::IRBuilder<>>(*TheContext);
+
+  TheFPM = std::make_unique<llvm::FunctionPassManager>();
+  TheLAM = std::make_unique<llvm::LoopAnalysisManager>();
+  TheFAM = std::make_unique<llvm::FunctionAnalysisManager>();
+  TheCGAM = std::make_unique<llvm::CGSCCAnalysisManager>();
+  TheMAM = std::make_unique<llvm::ModuleAnalysisManager>();
+  ThePIC = std::make_unique<llvm::PassInstrumentationCallbacks>(); //回调登记表
+  TheSI = std::make_unique<llvm::StandardInstrumentations>(*TheContext,true); //提供LLVM写好的标准回调
+  TheSI->registerCallbacks(*ThePIC,TheMAM.get());
+
+  TheFPM->addPass(llvm::InstCombinePass());
+  TheFPM->addPass(llvm::ReassociatePass());
+  TheFPM->addPass(llvm::GVNPass());
+  TheFPM->addPass(llvm::SimplifyCFGPass());
+  llvm::PassBuilder PB(nullptr,{},{},ThePIC.get());
+  PB.registerModuleAnalyses(*TheMAM);
+  PB.registerFunctionAnalyses(*TheFAM);
+  PB.crossRegisterProxies(*TheLAM,*TheFAM,*TheCGAM,*TheMAM);
+
+
+}
+
 llvm::Value* BinaryExprAST::codegen() {
   llvm::Value* left = LHS->codegen();
   llvm::Value* right = RHS->codegen();
@@ -496,8 +539,10 @@ llvm::Function* FunctionAST::codegen() {
   }
     if (auto* value = Body->codegen()) {
       Builder->CreateRet(value);
-      if (!llvm::verifyFunction(*fn,&llvm::errs())) 
-        return fn;
+        if (!llvm::verifyFunction(*fn,&llvm::errs())) {
+          TheFPM->run(*fn,*TheFAM);
+          return fn;
+        }
     }
   
   Builder->ClearInsertionPoint();
@@ -576,9 +621,11 @@ static void MainLoop() {
 int main() {
   // Install standard binary operators.
   // 1 is lowest precedence.
-  TheContext = std::make_unique<llvm::LLVMContext>();
-  TheModule = std::make_unique<llvm::Module>("Kaleidoscope",*TheContext);
-  Builder = std::make_unique<llvm::IRBuilder<>> (*TheContext);
+  llvm::InitializeNativeTarget();//注册本机目标的代码生成后端
+  llvm::InitializeNativeTargetAsmPrinter(); //注册该目标的汇编输出支持
+  llvm::InitializeNativeTargetAsmParser();//注册该目标的汇编解析支持
+  
+  InitializeModuleAndManagers();
   BinopPrecedence['<'] = 10;
   BinopPrecedence['+'] = 20;
   BinopPrecedence['-'] = 20;
