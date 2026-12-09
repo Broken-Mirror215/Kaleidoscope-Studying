@@ -13,6 +13,7 @@
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Support/raw_ostream.h"
+#include "llvm/IR/Verifier.h"
 
 
 
@@ -163,6 +164,7 @@ public:
   llvm::Function* codegen();
 };
 
+
 /// FunctionAST - This class represents a function definition itself.
 class FunctionAST {
   std::unique_ptr<PrototypeAST> Proto;
@@ -171,8 +173,14 @@ class FunctionAST {
 public:
   FunctionAST(std::unique_ptr<PrototypeAST> Proto,
               std::unique_ptr<ExprAST> Body)
-      : Proto(std::move(Proto)), Body(std::move(Body)) {}
+              : Proto(std::move(Proto)), Body(std::move(Body)) {}
+  llvm::Function* codegen();
+            
 };
+
+
+
+
 
 } // end anonymous namespace
 
@@ -468,13 +476,47 @@ llvm::Function* PrototypeAST::codegen() {
   return fn;
 }
 
+llvm::Function* FunctionAST::codegen() {
+  auto* decl = TheModule->getFunction(Proto->getName());
+  auto* fn = decl ? decl : Proto->codegen();
+  if (!fn)
+    return nullptr;
+  if (!fn->empty()) {
+    LogErrorV("Function already defined");
+    return nullptr;
+  }
+
+  auto* entry = llvm::BasicBlock::Create(*TheContext,"entry",fn);
+  Builder->SetInsertPoint(entry);
+
+  NamedValues.clear();
+
+  for (auto & arg : fn->args()) {
+    NamedValues[arg.getName().str()] = & arg;
+  }
+    if (auto* value = Body->codegen()) {
+      Builder->CreateRet(value);
+      if (!llvm::verifyFunction(*fn,&llvm::errs())) 
+        return fn;
+    }
+  
+  Builder->ClearInsertionPoint();
+  if (decl) 
+    fn->deleteBody();
+  else
+    fn->eraseFromParent();
+  return nullptr;
+
+}
+
 //===----------------------------------------------------------------------===//
 // Top-Level parsing
 //===----------------------------------------------------------------------===//
 
 static void HandleDefinition() {
-  if (ParseDefinition()) {
-    fprintf(stderr, "Parsed a function definition.\n");
+  if (auto ast = ParseDefinition()) {
+    if (auto * fn =ast->codegen()) 
+      fn->print(llvm::errs());
   } else {
     // Skip token for error recovery.
     getNextToken();
@@ -482,21 +524,25 @@ static void HandleDefinition() {
 }
 
 static void HandleExtern() {
-  if (auto proto = ParseExtern()) {
-    if (auto* fn =proto->codegen()) {
-      fn->print(llvm::errs());
-    }else 
+  auto proto = ParseExtern();
+  if (!proto) {
     getNextToken();
+    return;
+  }
+  if (auto* fn =proto->codegen()){
+    fn->print(llvm::errs());
   }
 }
 
 static void HandleTopLevelExpression() {
-  // Evaluate a top-level expression into an anonymous function.
-  if (ParseTopLevelExpr()) {
-    fprintf(stderr, "Parsed a top-level expr\n");
-  } else {
-    // Skip token for error recovery.
+  auto ast = ParseTopLevelExpr();
+  if (!ast) {
     getNextToken();
+    return;
+  }
+  if (auto* anonFn = ast->codegen()) {
+    anonFn->print(llvm::errs());
+    anonFn->eraseFromParent();
   }
 }
 
@@ -545,6 +591,7 @@ int main() {
 
   // Run the main "interpreter loop" now.
   MainLoop();
+  TheModule->print(llvm::errs(),nullptr);
 
   return 0;
 }
