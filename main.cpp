@@ -23,6 +23,10 @@
 #include "llvm/Transforms/Scalar/GVN.h"
 #include "llvm/Transforms/Scalar/SimplifyCFG.h"
 #include "llvm/Support/TargetSelect.h"
+#include "llvm/ExecutionEngine/Orc/LLJIT.h"
+#include "llvm/ExecutionEngine/Orc/ThreadSafeModule.h"
+#include "llvm/Support/Error.h"
+
 
 
 
@@ -407,6 +411,9 @@ static std::unique_ptr<PrototypeAST> ParseExtern() {
 
 static std::unique_ptr<llvm::LLVMContext> TheContext; 
 static std::unique_ptr<llvm::Module> TheModule;
+static std::unique_ptr<llvm::orc::LLJIT> TheJIT;
+static llvm::ExitOnError ExitOnErr;
+
 
 llvm::Value* NumberExprAST::codegen() {
   return llvm::ConstantFP::get(*TheContext,llvm::APFloat(Val));
@@ -439,6 +446,7 @@ static std::unique_ptr<llvm::StandardInstrumentations> TheSI;
 static void InitializeModuleAndManagers() {
   TheContext = std::make_unique<llvm::LLVMContext>();
   TheModule = std::make_unique<llvm::Module>("Kaleidoscope",*TheContext);
+  TheModule->setDataLayout(TheJIT->getDataLayout());
   Builder = std::make_unique<llvm::IRBuilder<>>(*TheContext);
 
   TheFPM = std::make_unique<llvm::FunctionPassManager>();
@@ -486,9 +494,22 @@ llvm::Value* BinaryExprAST::codegen() {
   }
 }
 
+static std::map<std::string,std::unique_ptr<PrototypeAST>> FunctionsProtos;
+static llvm::Function * getFunction(const std::string & name) {
+
+
+  if (auto * fn = TheModule->getFunction(name)) {
+    return fn;
+  }
+  auto it =FunctionsProtos.find(name);
+  if (it== FunctionsProtos.end()){
+    return nullptr;
+  }
+  return it->second->codegen();
+}
 
 llvm::Value* CallExprAST::codegen() {
-  llvm::Function* fn = TheModule->getFunction(Callee);
+  auto* fn =getFunction(Callee);
   if (!fn) {
     return LogErrorV("Unknown function");
   }
@@ -541,6 +562,10 @@ llvm::Function* FunctionAST::codegen() {
       Builder->CreateRet(value);
         if (!llvm::verifyFunction(*fn,&llvm::errs())) {
           TheFPM->run(*fn,*TheFAM);
+          const std::string name = Proto->getName();
+          if (name != "__anon_expr") {
+            FunctionsProtos[name] = std::move(Proto);
+          }
           return fn;
         }
     }
@@ -561,11 +586,16 @@ llvm::Function* FunctionAST::codegen() {
 static void HandleDefinition() {
   if (auto ast = ParseDefinition()) {
     if (auto * fn =ast->codegen()) 
+    {
       fn->print(llvm::errs());
-  } else {
-    // Skip token for error recovery.
-    getNextToken();
+
+      llvm::orc::ThreadSafeModule module(std::move(TheModule),std::move(TheContext));
+      ExitOnErr(TheJIT->addIRModule(std::move(module)));
+      InitializeModuleAndManagers();
+    }
   }
+  else 
+    getNextToken();
 }
 
 static void HandleExtern() {
@@ -576,6 +606,8 @@ static void HandleExtern() {
   }
   if (auto* fn =proto->codegen()){
     fn->print(llvm::errs());
+    const std::string name =proto->getName();
+    FunctionsProtos[name] = std::move(proto);
   }
 }
 
@@ -587,7 +619,16 @@ static void HandleTopLevelExpression() {
   }
   if (auto* anonFn = ast->codegen()) {
     anonFn->print(llvm::errs());
-    anonFn->eraseFromParent();
+    auto tracker = TheJIT->getMainJITDylib().createResourceTracker();
+    llvm::orc::ThreadSafeModule module(std::move(TheModule),std::move(TheContext));
+    ExitOnErr(TheJIT->addIRModule(tracker,std::move(module)));
+    InitializeModuleAndManagers();
+
+    auto address = ExitOnErr(TheJIT->lookup("__anon_expr"));
+    auto evaluate = address.toPtr<double (*)()>();
+    double result = evaluate();
+    std::fprintf(stderr,"Evaluated to %f\n",result);
+    ExitOnErr(tracker->remove());
   }
 }
 
@@ -618,6 +659,12 @@ static void MainLoop() {
 // Main driver code.
 //===----------------------------------------------------------------------===//
 
+
+extern "C" double printd(double value) {
+  std::fprintf(stderr,"%f\n",value);
+  return 0.0;
+}
+
 int main() {
   // Install standard binary operators.
   // 1 is lowest precedence.
@@ -625,6 +672,7 @@ int main() {
   llvm::InitializeNativeTargetAsmPrinter(); //注册该目标的汇编输出支持
   llvm::InitializeNativeTargetAsmParser();//注册该目标的汇编解析支持
   
+    TheJIT = ExitOnErr(llvm::orc::LLJITBuilder().create());
   InitializeModuleAndManagers();
   BinopPrecedence['<'] = 10;
   BinopPrecedence['+'] = 20;
