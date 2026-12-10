@@ -46,7 +46,12 @@ enum Token {
 
   // primary
   tok_identifier = -4,
-  tok_number = -5
+  tok_number = -5,
+
+  //if/then/else
+  tok_if = -6,
+  tok_then = -7,
+  tok_else =-8
 };
 
 static std::string IdentifierStr; // Filled in if tok_identifier
@@ -69,8 +74,14 @@ static int gettok() {
       return tok_def;
     if (IdentifierStr == "extern")
       return tok_extern;
+    if (IdentifierStr == "if")
+      return tok_if;
+    if (IdentifierStr == "then")
+      return tok_then;
+    if (IdentifierStr == "else")
+      return tok_else;
     return tok_identifier;
-  }
+}
 
   if (isdigit(LastChar) || LastChar == '.') { // Number: [0-9.]+
     std::string NumStr;
@@ -124,6 +135,25 @@ public:
   NumberExprAST(double Val) : Val(Val) {}
   llvm::Value * codegen()  override;
 };
+
+class IfExprAST : public ExprAST {
+public:
+  std::unique_ptr<ExprAST> Cond;
+  std::unique_ptr<ExprAST> Then;
+  std::unique_ptr<ExprAST> Else;
+
+  IfExprAST(std::unique_ptr<ExprAST> Cond,
+            std::unique_ptr<ExprAST> Then,
+            std::unique_ptr<ExprAST> Else)
+            : Cond (std::move(Cond)),
+              Then(std::move(Then)),
+              Else(std::move(Else))
+            {}
+
+  llvm::Value* codegen() override;
+};
+
+
 
 /// VariableExprAST - Expression class for referencing a variable, like "a".
 class VariableExprAST : public ExprAST {
@@ -289,6 +319,43 @@ static std::unique_ptr<ExprAST> ParseIdentifierExpr() {
   return std::make_unique<CallExprAST>(IdName, std::move(Args));
 }
 
+static std::unique_ptr<ExprAST> ParseIfExpr() {
+  getNextToken();
+
+  auto cond = ParseExpression();
+  if (!cond) {
+    return nullptr;
+  }
+
+  if (CurTok != tok_then) {
+    return LogError("expected then");
+  }
+
+  getNextToken();
+
+  auto thenExpr = ParseExpression();
+  if (!thenExpr) {
+    return nullptr;
+  }
+
+  if (CurTok!= tok_else) {
+    return LogError("expected else");
+  }
+
+  getNextToken();
+  auto elseExpr = ParseExpression();
+  if (!elseExpr) {
+    return nullptr;
+  }
+
+  return std::make_unique<IfExprAST>(std::move(cond),std::move(thenExpr),std::move(elseExpr));
+
+
+
+}
+
+
+
 /// primary
 ///   ::= identifierexpr
 ///   ::= numberexpr
@@ -304,6 +371,8 @@ static std::unique_ptr<ExprAST> ParsePrimary() {
     return ParseNumberExpr();
   case '(':
     return ParseParenExpr();
+  case tok_if:
+    return ParseIfExpr();
   }
 }
 
@@ -494,6 +563,44 @@ llvm::Value* BinaryExprAST::codegen() {
   }
 }
 
+llvm::Value* IfExprAST::codegen() {
+  auto* condValue = Cond->codegen();
+  if (!condValue) {
+    return nullptr;
+  }
+
+  condValue = Builder->CreateFCmpONE(
+    condValue,llvm::ConstantFP::get(*TheContext,llvm::APFloat(0.0)),
+  "ifcond");
+
+  auto* fn =Builder->GetInsertBlock()->getParent();
+  auto* thenBB = llvm::BasicBlock::Create(*TheContext,"then",fn);
+  auto* elseBB = llvm::BasicBlock::Create(*TheContext,"else",fn);
+  auto* mergeBB = llvm::BasicBlock::Create(*TheContext,"ifcont",fn);
+  Builder->CreateCondBr(condValue,thenBB,elseBB);
+  //上面这个是类似于生成llvm的 br 指令
+
+  Builder->SetInsertPoint(thenBB);
+  auto* thenValue = Then->codegen();
+  if (!thenValue)
+    return nullptr;
+  Builder->CreateBr(mergeBB);
+  auto *thenEndBB = Builder->GetInsertBlock();
+
+  Builder->SetInsertPoint(elseBB);
+  auto* elseValue =Else->codegen();
+  if (!elseValue)
+    return nullptr;
+  Builder->CreateBr(mergeBB); //这是生成跳转了。
+  auto* elseEndBB = Builder->GetInsertBlock();
+
+  Builder->SetInsertPoint(mergeBB);
+  auto* phi =Builder->CreatePHI(llvm::Type::getDoubleTy(*TheContext),2,"iftmp");
+  phi->addIncoming(thenValue,thenEndBB);
+  phi->addIncoming(elseValue,elseEndBB);
+  return phi;
+}
+
 static std::map<std::string,std::unique_ptr<PrototypeAST>> FunctionsProtos;
 static llvm::Function * getFunction(const std::string & name) {
 
@@ -561,6 +668,7 @@ llvm::Function* FunctionAST::codegen() {
     if (auto* value = Body->codegen()) {
       Builder->CreateRet(value);
         if (!llvm::verifyFunction(*fn,&llvm::errs())) {
+          fn->print(llvm::outs());
           TheFPM->run(*fn,*TheFAM);
           const std::string name = Proto->getName();
           if (name != "__anon_expr") {
