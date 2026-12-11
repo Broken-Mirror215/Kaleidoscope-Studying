@@ -6,6 +6,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include <cassert>
 #include "llvm/IR/Value.h"
 #include "llvm/ADT/APFloat.h"
 #include "llvm/IR/Constants.h"
@@ -54,7 +55,10 @@ enum Token {
   tok_else =-8,
 
   tok_for = -9,
-  tok_in = -10
+  tok_in = -10,
+
+  tok_binary = -11,
+  tok_unary = -12
 };
 
 static std::string IdentifierStr; // Filled in if tok_identifier
@@ -87,6 +91,10 @@ static int gettok() {
       return tok_for;
     if (IdentifierStr == "in")
       return tok_in;
+    if (IdentifierStr == "binary")
+      return tok_binary;
+    if (IdentifierStr == "unary")
+      return tok_unary;
     return tok_identifier;
 }
 
@@ -223,13 +231,33 @@ public:
 class PrototypeAST {
   std::string Name;
   std::vector<std::string> Args;
+  bool IsOperator;
+  unsigned Precedence;
 
 public:
-  PrototypeAST(const std::string &Name, std::vector<std::string> Args)
-      : Name(Name), Args(std::move(Args)) {}
+  PrototypeAST(const std::string &Name, std::vector<std::string> Args,bool isoperator =false, unsigned Prec = 0)
+      : Name(Name), Args(std::move(Args)),IsOperator(isoperator),Precedence(Prec){}
 
   const std::string &getName() const { return Name; }
   llvm::Function* codegen();
+
+  bool IsUnaryOp() const {
+    return IsOperator && Args.size() == 1;
+  }
+
+  bool IsBinaryOp() const {
+    return IsOperator && Args.size()==2;
+  }
+
+  char GetOperatorName() const {
+    assert(IsUnaryOp() || IsBinaryOp());
+    return Name[Name.size()-1];
+  }
+
+  unsigned GetBinaryPrecedence() const {
+    return Precedence;
+  }
+
 };
 
 
@@ -503,11 +531,37 @@ static std::unique_ptr<ExprAST> ParseExpression() {
 /// prototype
 ///   ::= id '(' id* ')'
 static std::unique_ptr<PrototypeAST> ParsePrototype() {
-  if (CurTok != tok_identifier)
-    return LogErrorP("Expected function name in prototype");
 
-  std::string FnName = IdentifierStr;
-  getNextToken();
+  std::string FnName;
+  unsigned Kind =0;
+  unsigned BinaryPrecedence = 30;
+  switch (CurTok) {
+    default:
+      return LogErrorP("Expected function name in prototype");
+    case tok_identifier:
+      FnName =IdentifierStr;
+      Kind = 0;
+      getNextToken();
+      break;
+    case tok_binary:
+      getNextToken();
+
+      if (!isascii(CurTok))
+      return LogErrorP("Expected binary operatro");
+      FnName = "binary";
+      FnName += (char)CurTok;
+      Kind = 2;
+      getNextToken();
+
+      if (CurTok == tok_number) {
+        if (NumVal < 1 || NumVal > 100) 
+          return LogErrorP("Invaild precedence: must be 1...100");
+
+        BinaryPrecedence = (unsigned)NumVal;
+        getNextToken();
+      }
+      break;
+  }
 
   if (CurTok != '(')
     return LogErrorP("Expected '(' in prototype");
@@ -521,7 +575,10 @@ static std::unique_ptr<PrototypeAST> ParsePrototype() {
   // success.
   getNextToken(); // eat ')'.
 
-  return std::make_unique<PrototypeAST>(FnName, std::move(ArgNames));
+
+  if (Kind && ArgNames.size() != Kind) 
+    return LogErrorP("Invaild number of operands for operator");
+  return std::make_unique<PrototypeAST>(FnName, std::move(ArgNames),Kind!=0,BinaryPrecedence);
 }
 
 /// definition ::= 'def' prototype expression
@@ -615,6 +672,9 @@ static void InitializeModuleAndManagers() {
 
 }
 
+
+static llvm::Function* getFunction(const std::string & name);
+
 llvm::Value* BinaryExprAST::codegen() {
   llvm::Value* left = LHS->codegen();
   llvm::Value* right = RHS->codegen();
@@ -635,8 +695,15 @@ llvm::Value* BinaryExprAST::codegen() {
       return Builder->CreateUIToFP(cmp,llvm::Type::getDoubleTy(*TheContext),"asdouble");
     }
       default:
-      return LogErrorV("Unsupporter binary operatro");
+      break;
   }
+
+  llvm::Function *fn =getFunction(std::string("binary")+ Op);
+  assert(fn && "binary operator not found!");
+
+
+  llvm::Value* operands[] ={left, right};
+  return Builder->CreateCall(fn,operands,"binop");
 }
 
 llvm::Value* IfExprAST::codegen() {
@@ -809,8 +876,12 @@ llvm::Function* FunctionAST::codegen() {
           TheFPM->run(*fn,*TheFAM);
           const std::string name = Proto->getName();
           if (name != "__anon_expr") {
-            FunctionsProtos[name] = std::move(Proto);
+              if (Proto->IsBinaryOp()) {
+                BinopPrecedence[Proto->GetOperatorName()] = Proto->GetBinaryPrecedence();
+              }
+            FunctionsProtos[name]  = std::move(Proto);
           }
+          
           return fn;
         }
     }
