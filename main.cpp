@@ -51,7 +51,10 @@ enum Token {
   //if/then/else
   tok_if = -6,
   tok_then = -7,
-  tok_else =-8
+  tok_else =-8,
+
+  tok_for = -9,
+  tok_in = -10
 };
 
 static std::string IdentifierStr; // Filled in if tok_identifier
@@ -80,6 +83,10 @@ static int gettok() {
       return tok_then;
     if (IdentifierStr == "else")
       return tok_else;
+    if (IdentifierStr == "for")
+      return tok_for;
+    if (IdentifierStr == "in")
+      return tok_in;
     return tok_identifier;
 }
 
@@ -150,6 +157,26 @@ public:
               Else(std::move(Else))
             {}
 
+  llvm::Value* codegen() override;
+};
+
+class ForExprAST : public ExprAST {
+public:
+
+  std::string VarName;
+  std::unique_ptr<ExprAST> Start,End,Step,Body;
+
+  ForExprAST(const std::string &name,
+                    std::unique_ptr<ExprAST> start,
+                    std::unique_ptr<ExprAST> end,
+                    std::unique_ptr<ExprAST> step,
+                    std::unique_ptr<ExprAST> body)
+            :VarName(name),
+            Start(std::move(start)),
+            End(std::move(end)),
+            Step(std::move(step)),
+            Body(std::move(body))
+            {}
   llvm::Value* codegen() override;
 };
 
@@ -354,6 +381,53 @@ static std::unique_ptr<ExprAST> ParseIfExpr() {
 
 }
 
+static std::unique_ptr<ExprAST> ParseFroExpr () {
+  getNextToken();
+  if (CurTok !=tok_identifier)
+    return LogError("expected variable name after for");
+
+  std::string varName = IdentifierStr;
+  getNextToken();
+
+  if (CurTok !='=') {
+    return LogError("expected  '=' after loop variable");
+  }
+  getNextToken();
+
+  auto start = ParseExpression();
+  if (!start) 
+    return nullptr;
+  if (CurTok !=',') 
+    return LogError("expected ',' after loop start");
+  
+  getNextToken();
+
+  auto end =ParseExpression();
+  if (!end)
+    return nullptr;
+
+  std::unique_ptr<ExprAST> step;
+  if (CurTok==',') {
+    getNextToken();
+    step = ParseExpression();
+    if (!step) 
+      return nullptr;
+  }
+
+  if (CurTok != tok_in) {
+    return LogError("expected in after loop condition or step");
+  }
+  getNextToken();
+
+  auto body = ParseExpression();
+  if (!body)
+    return nullptr;
+  
+    return std::make_unique<ForExprAST>(
+      varName,std::move(start),std::move(end),std::move(step),std::move(body));
+
+
+}
 
 
 /// primary
@@ -373,6 +447,8 @@ static std::unique_ptr<ExprAST> ParsePrimary() {
     return ParseParenExpr();
   case tok_if:
     return ParseIfExpr();
+  case tok_for:
+    return ParseFroExpr();
   }
 }
 
@@ -599,6 +675,67 @@ llvm::Value* IfExprAST::codegen() {
   phi->addIncoming(thenValue,thenEndBB);
   phi->addIncoming(elseValue,elseEndBB);
   return phi;
+}
+
+llvm::Value* ForExprAST::codegen() {
+  auto* startValue = Start->codegen();
+  if (!startValue) 
+    return nullptr;
+
+  auto* preheaderBB = Builder->GetInsertBlock();
+  auto* fn =preheaderBB->getParent();
+
+  auto* loopBB = llvm::BasicBlock::Create(*TheContext,"loop",fn);
+
+  Builder->CreateBr(loopBB);
+  Builder->SetInsertPoint(loopBB);
+  
+  auto * variable = Builder->CreatePHI(llvm::Type::getDoubleTy(*TheContext),2,VarName);
+  variable->addIncoming(startValue,preheaderBB);
+  
+  auto* oldValue = NamedValues[VarName];
+  NamedValues[VarName] = variable;
+
+  if (!Body->codegen())
+    return nullptr;
+
+  llvm::Value* stepValue =nullptr;
+  if (Step) {
+    stepValue = Step->codegen();
+    if (!stepValue) 
+      return nullptr;
+  }
+  else {
+    stepValue = llvm::ConstantFP::get(*TheContext,llvm::APFloat(1.0));
+  }
+  
+  auto* nextVar = Builder->CreateFAdd(variable,stepValue,"nextvar");
+  auto* endCond = End->codegen();
+
+  if (!endCond) {
+    return nullptr;
+  }
+
+  endCond = Builder->CreateFCmpONE(endCond,llvm::ConstantFP::get(*TheContext,llvm::APFloat(0.0)),"loopcond");
+
+
+  auto loopEndBB = Builder->GetInsertBlock();
+  auto* afterBB = llvm::BasicBlock::Create(*TheContext,"afterloop",fn);
+
+  Builder->CreateCondBr(endCond,loopBB,afterBB);
+  Builder->SetInsertPoint(afterBB);
+
+
+  variable->addIncoming(nextVar,loopEndBB);
+  
+  if (oldValue) {
+    NamedValues[VarName] = oldValue;
+  }
+  else {
+    NamedValues.erase(VarName);
+  }
+
+  return llvm::ConstantFP::get(*TheContext,llvm::APFloat(0.0));
 }
 
 static std::map<std::string,std::unique_ptr<PrototypeAST>> FunctionsProtos;
