@@ -199,6 +199,20 @@ public:
   llvm::Value * codegen()  override;
 };
 
+class UnaryExprAST: public ExprAST {
+public:
+  char Opcode;
+  std::unique_ptr<ExprAST> Operand;
+
+  UnaryExprAST(char opcode,std::unique_ptr<ExprAST> operand)
+  :Opcode(opcode),
+  Operand(std::move(operand))
+  {}
+
+  llvm::Value* codegen() override;
+};
+
+
 /// BinaryExprAST - Expression class for a binary operator.
 class BinaryExprAST : public ExprAST {
   char Op;
@@ -480,6 +494,20 @@ static std::unique_ptr<ExprAST> ParsePrimary() {
   }
 }
 
+
+static std::unique_ptr<ExprAST> ParseUnary() {
+  if (!isascii(CurTok) || CurTok=='(' || CurTok ==',') 
+    return ParsePrimary();
+
+  int Opc = CurTok;
+  getNextToken();
+  if (auto Operand = ParseUnary()) 
+    return std::make_unique<UnaryExprAST>(Opc,std::move(Operand));
+
+  return nullptr;
+  
+}
+
 /// binoprhs
 ///   ::= ('+' primary)*
 static std::unique_ptr<ExprAST> ParseBinOpRHS(int ExprPrec,
@@ -498,7 +526,7 @@ static std::unique_ptr<ExprAST> ParseBinOpRHS(int ExprPrec,
     getNextToken(); // eat binop
 
     // Parse the primary expression after the binary operator.
-    auto RHS = ParsePrimary();
+    auto RHS = ParseUnary();
     if (!RHS)
       return nullptr;
 
@@ -521,7 +549,7 @@ static std::unique_ptr<ExprAST> ParseBinOpRHS(int ExprPrec,
 ///   ::= primary binoprhs
 ///
 static std::unique_ptr<ExprAST> ParseExpression() {
-  auto LHS = ParsePrimary();
+  auto LHS = ParseUnary();
   if (!LHS)
     return nullptr;
  
@@ -543,8 +571,18 @@ static std::unique_ptr<PrototypeAST> ParsePrototype() {
       Kind = 0;
       getNextToken();
       break;
+    case tok_unary:
+      getNextToken();
+      if (!isascii(CurTok)) 
+        return LogErrorP("Expected unary operator");
+      FnName = "unary";
+      FnName +=(char)CurTok;
+      Kind = 1;
+      getNextToken();
+      break;
     case tok_binary:
       getNextToken();
+
 
       if (!isascii(CurTok))
       return LogErrorP("Expected binary operatro");
@@ -674,6 +712,20 @@ static void InitializeModuleAndManagers() {
 
 
 static llvm::Function* getFunction(const std::string & name);
+
+llvm::Value* UnaryExprAST::codegen() {
+  auto* operandValue = Operand->codegen();
+  if (!operandValue) 
+    return nullptr;
+  
+  auto* fn =getFunction(std::string("unary")+ Opcode);
+  if (!fn) 
+    return LogErrorV("Unknown unary operator");
+
+  return Builder->CreateCall(fn,operandValue,"unop");
+
+}
+
 
 llvm::Value* BinaryExprAST::codegen() {
   llvm::Value* left = LHS->codegen();
@@ -978,6 +1030,11 @@ static void MainLoop() {
 
 extern "C" double printd(double value) {
   std::fprintf(stderr,"%f\n",value);
+  return 0.0;
+}
+
+extern "C" double putchard(double value) {
+  std::fputc(static_cast<int>(value),stderr);
   return 0.0;
 }
 
