@@ -27,6 +27,7 @@
 #include "llvm/ExecutionEngine/Orc/LLJIT.h"
 #include "llvm/ExecutionEngine/Orc/ThreadSafeModule.h"
 #include "llvm/Support/Error.h"
+#include "llvm/Transforms/Utils/Mem2Reg.h"
 
 
 
@@ -58,7 +59,9 @@ enum Token {
   tok_in = -10,
 
   tok_binary = -11,
-  tok_unary = -12
+  tok_unary = -12,
+
+  tok_var = -13
 };
 
 static std::string IdentifierStr; // Filled in if tok_identifier
@@ -95,6 +98,8 @@ static int gettok() {
       return tok_binary;
     if (IdentifierStr == "unary")
       return tok_unary;
+    if (IdentifierStr == "var")
+      return tok_var;
     return tok_identifier;
 }
 
@@ -197,6 +202,24 @@ class VariableExprAST : public ExprAST {
 public:
   VariableExprAST(const std::string &Name) : Name(Name) {}
   llvm::Value * codegen()  override;
+
+  const std::string& getName() const {
+    return Name;
+  }
+};
+
+using VarBinding = std::pair<std::string, std::unique_ptr<ExprAST>>;
+class VarExprAST : public ExprAST {
+public:
+  std::vector<VarBinding> VarNames;
+  std::unique_ptr<ExprAST> Body;
+
+  VarExprAST(std::vector<VarBinding> vars, std::unique_ptr<ExprAST> body) 
+  :VarNames(std::move(vars)),
+  Body(std::move(body))
+  {}
+
+  llvm::Value* codegen() override;
 };
 
 class UnaryExprAST: public ExprAST {
@@ -467,8 +490,45 @@ static std::unique_ptr<ExprAST> ParseFroExpr () {
   
     return std::make_unique<ForExprAST>(
       varName,std::move(start),std::move(end),std::move(step),std::move(body));
+}
 
+//var x = 2, y = x + 3, z in x + y + z
+static std::unique_ptr<ExprAST> ParseVarExpr() {
+  std::vector<VarBinding> vars;
 
+  do {
+
+    getNextToken();
+    
+    if (CurTok != tok_identifier)
+      return LogError("Expected a variable name");
+
+    std::string name = IdentifierStr;
+    getNextToken();
+
+    std::unique_ptr<ExprAST> init;
+    
+    if (CurTok == '=') {
+      getNextToken();
+
+      init = ParseExpression();
+
+      if (!init) 
+        return nullptr;
+    }
+    vars.emplace_back(std::move(name),std::move(init));
+  }while (CurTok == ',');
+
+  if (CurTok != tok_in)
+    return LogError("Expected  'in' after variable declarations");
+  
+  getNextToken();
+  auto body = ParseExpression();
+  if (!body)
+    return nullptr;
+  
+
+  return std::make_unique<VarExprAST>(std::move(vars),std::move(body));
 }
 
 
@@ -491,6 +551,8 @@ static std::unique_ptr<ExprAST> ParsePrimary() {
     return ParseIfExpr();
   case tok_for:
     return ParseFroExpr();
+  case tok_var:
+    return ParseVarExpr();
   }
 }
 
@@ -659,20 +721,68 @@ llvm::Value* NumberExprAST::codegen() {
   return llvm::ConstantFP::get(*TheContext,llvm::APFloat(Val));
 }
 
-static std::map<std::string, llvm::Value*> NamedValues;
+static std::map<std::string, llvm::AllocaInst*> NamedValues;
+static std::unique_ptr<llvm::IRBuilder<>> Builder; 
+static llvm::AllocaInst* CreateEntryBlockAlloca (llvm::Function* fn, llvm::StringRef name) {
+  auto& entry = fn->getEntryBlock();
+  llvm::IRBuilder<> tmp(&entry,entry.begin());
+  return tmp.CreateAlloca(llvm::Type::getDoubleTy(*TheContext),nullptr,name);
+
+}
 static llvm::Value* LogErrorV(const char * message) {
     LogError(message);
     return nullptr;
   }
 
 llvm::Value* VariableExprAST::codegen() {
-    llvm::Value* value = NamedValues[Name];
-    if (!value)
-        return LogErrorV("Unknown varible name");
-    return value;
+    auto* slot =NamedValues[Name];
+
+    if (!slot) 
+      return LogErrorV("Unknown variable name");
+    
+    return Builder->CreateLoad(slot->getAllocatedType(),slot,Name);
 }
 
-static std::unique_ptr<llvm::IRBuilder<>> Builder; 
+llvm::Value* VarExprAST::codegen() {
+  auto* fn =Builder->GetInsertBlock()->getParent();
+
+  std::vector<llvm::AllocaInst*> oldBindings;
+
+  for (auto& [name,init]: VarNames) {
+    llvm::Value* value;
+    if (init) {
+      value = init->codegen();
+
+      if (!value) 
+        break;
+    }
+    else {
+        value = llvm::ConstantFP::get(*TheContext,llvm::APFloat(0.0));
+    }
+    auto* slot = CreateEntryBlockAlloca(fn,name);
+    Builder->CreateStore(value,slot);
+
+    oldBindings.push_back(NamedValues[name]);
+    NamedValues[name] = slot;
+  }
+
+  llvm::Value* result = nullptr;
+  if (oldBindings.size() == VarNames.size()) 
+    result = Body->codegen();
+
+  for (std::size_t i =oldBindings.size();i > 0 ; --i) {
+    const auto& name =VarNames[i-1].first;
+    auto* old = oldBindings[i-1];
+
+    if (old) 
+      NamedValues[name] = old;
+    else 
+      NamedValues.erase(name);
+  }
+
+  return result;
+}
+
 
 static std::unique_ptr<llvm::FunctionPassManager> TheFPM;
 static std::unique_ptr<llvm::LoopAnalysisManager> TheLAM;
@@ -698,6 +808,7 @@ static void InitializeModuleAndManagers() {
   TheSI = std::make_unique<llvm::StandardInstrumentations>(*TheContext,true); //提供LLVM写好的标准回调
   TheSI->registerCallbacks(*ThePIC,TheMAM.get());
 
+  TheFPM->addPass(llvm::PromotePass());
   TheFPM->addPass(llvm::InstCombinePass());
   TheFPM->addPass(llvm::ReassociatePass());
   TheFPM->addPass(llvm::GVNPass());
@@ -728,6 +839,23 @@ llvm::Value* UnaryExprAST::codegen() {
 
 
 llvm::Value* BinaryExprAST::codegen() {
+  if (Op == '=') {
+    auto* target = dynamic_cast<VariableExprAST*>(LHS.get());
+
+    if (!target) 
+      return LogErrorV("Assignment requires a variable on the left");
+  
+    auto* value = RHS->codegen();
+    if (!value)
+      return nullptr;
+    auto it = NamedValues.find(target->getName());
+    if (it == NamedValues.end() || !it->second )
+      return LogErrorV("Unknown variable name");
+
+    Builder->CreateStore(value, it->second);
+    return value;
+  
+    }
   llvm::Value* left = LHS->codegen();
   llvm::Value* right = RHS->codegen();
   if (!left || !right) {
@@ -797,23 +925,23 @@ llvm::Value* IfExprAST::codegen() {
 }
 
 llvm::Value* ForExprAST::codegen() {
+  auto* fn = Builder->GetInsertBlock()->getParent();
+  auto* slot = CreateEntryBlockAlloca(fn,VarName);
   auto* startValue = Start->codegen();
-  if (!startValue) 
+  if (!startValue)
     return nullptr;
+  
+  Builder->CreateStore(startValue,slot);
 
-  auto* preheaderBB = Builder->GetInsertBlock();
-  auto* fn =preheaderBB->getParent();
+
 
   auto* loopBB = llvm::BasicBlock::Create(*TheContext,"loop",fn);
 
   Builder->CreateBr(loopBB);
   Builder->SetInsertPoint(loopBB);
-  
-  auto * variable = Builder->CreatePHI(llvm::Type::getDoubleTy(*TheContext),2,VarName);
-  variable->addIncoming(startValue,preheaderBB);
-  
   auto* oldValue = NamedValues[VarName];
-  NamedValues[VarName] = variable;
+  NamedValues[VarName] = slot;
+  
 
   if (!Body->codegen())
     return nullptr;
@@ -828,24 +956,27 @@ llvm::Value* ForExprAST::codegen() {
     stepValue = llvm::ConstantFP::get(*TheContext,llvm::APFloat(1.0));
   }
   
-  auto* nextVar = Builder->CreateFAdd(variable,stepValue,"nextvar");
   auto* endCond = End->codegen();
 
   if (!endCond) {
     return nullptr;
   }
 
+
+  auto* current = Builder->CreateLoad(slot->getAllocatedType(),slot,VarName);
+  auto* nextVar = Builder->CreateFAdd(current,stepValue,"nextvar");
+  Builder->CreateStore(nextVar,slot);
   endCond = Builder->CreateFCmpONE(endCond,llvm::ConstantFP::get(*TheContext,llvm::APFloat(0.0)),"loopcond");
 
 
-  auto loopEndBB = Builder->GetInsertBlock();
+  
   auto* afterBB = llvm::BasicBlock::Create(*TheContext,"afterloop",fn);
 
   Builder->CreateCondBr(endCond,loopBB,afterBB);
   Builder->SetInsertPoint(afterBB);
 
 
-  variable->addIncoming(nextVar,loopEndBB);
+ 
   
   if (oldValue) {
     NamedValues[VarName] = oldValue;
@@ -919,7 +1050,9 @@ llvm::Function* FunctionAST::codegen() {
   NamedValues.clear();
 
   for (auto & arg : fn->args()) {
-    NamedValues[arg.getName().str()] = & arg;
+    auto* slot = CreateEntryBlockAlloca(fn,arg.getName());
+    Builder->CreateStore(&arg,slot);
+    NamedValues[arg.getName().str()] = slot;
   }
     if (auto* value = Body->codegen()) {
       Builder->CreateRet(value);
@@ -1046,7 +1179,8 @@ int main() {
   llvm::InitializeNativeTargetAsmParser();//注册该目标的汇编解析支持
   
     TheJIT = ExitOnErr(llvm::orc::LLJITBuilder().create());
-  InitializeModuleAndManagers();
+  InitializeModuleAndManagers(); 
+  BinopPrecedence['='] = 2;
   BinopPrecedence['<'] = 10;
   BinopPrecedence['+'] = 20;
   BinopPrecedence['-'] = 20;
