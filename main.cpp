@@ -28,7 +28,11 @@
 #include "llvm/ExecutionEngine/Orc/ThreadSafeModule.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Transforms/Utils/Mem2Reg.h"
-
+#include "llvm/MC/TargetRegistry.h"
+#include "llvm/TargetParser/Host.h"
+#include "llvm/TargetParser/Triple.h"
+#include "llvm/Target/TargetMachine.h"
+#include "llvm/Target/TargetOptions.h"
 
 
 
@@ -1089,10 +1093,6 @@ static void HandleDefinition() {
     if (auto * fn =ast->codegen()) 
     {
       fn->print(llvm::errs());
-
-      llvm::orc::ThreadSafeModule module(std::move(TheModule),std::move(TheContext));
-      ExitOnErr(TheJIT->addIRModule(std::move(module)));
-      InitializeModuleAndManagers();
     }
   }
   else 
@@ -1118,19 +1118,7 @@ static void HandleTopLevelExpression() {
     getNextToken();
     return;
   }
-  if (auto* anonFn = ast->codegen()) {
-    anonFn->print(llvm::errs());
-    auto tracker = TheJIT->getMainJITDylib().createResourceTracker();
-    llvm::orc::ThreadSafeModule module(std::move(TheModule),std::move(TheContext));
-    ExitOnErr(TheJIT->addIRModule(tracker,std::move(module)));
-    InitializeModuleAndManagers();
-
-    auto address = ExitOnErr(TheJIT->lookup("__anon_expr"));
-    auto evaluate = address.toPtr<double (*)()>();
-    double result = evaluate();
-    std::fprintf(stderr,"Evaluated to %f\n",result);
-    ExitOnErr(tracker->remove());
-  }
+  ast->codegen();
 }
 
 /// top ::= definition | external | expression | ';'
@@ -1174,9 +1162,64 @@ extern "C" double putchard(double value) {
 int main() {
   // Install standard binary operators.
   // 1 is lowest precedence.
-  llvm::InitializeNativeTarget();//注册本机目标的代码生成后端
-  llvm::InitializeNativeTargetAsmPrinter(); //注册该目标的汇编输出支持
-  llvm::InitializeNativeTargetAsmParser();//注册该目标的汇编解析支持
+  // llvm::InitializeNativeTarget();//注册本机目标的代码生成后端
+  // llvm::InitializeNativeTargetAsmPrinter(); //注册该目标的汇编输出支持
+  // llvm::InitializeNativeTargetAsmParser();//注册该目标的汇编解析支持
+
+  llvm::InitializeAllTargetInfos();//注册各个目标架构的基本信息
+  llvm::InitializeAllTargets();//注册各个架构的代码生成后端
+  llvm::InitializeAllTargetMCs();//注册机器指令、寄存器、指令编码等底层组件
+  llvm::InitializeAllAsmParsers();//注册汇编解析器
+  llvm::InitializeAllAsmPrinters();//注册汇编输出组件
+  const llvm::Triple host (
+    llvm::sys::getDefaultTargetTriple());
+  
+  const llvm::Triple rv ("riscv64-pc-linux-gnu");
+
+  //根据Triple 查找已经注册的后端
+  for (const auto& triple :{host,rv}) {
+    std::string error;
+
+    const auto* target = llvm::TargetRegistry::lookupTarget(triple,error);
+    if (!target){
+      llvm::errs() << triple.str() << " -> " << error << "\n";
+      
+      return 1;
+    }
+
+    const bool IsRV64 = triple.getArch() ==llvm::Triple::riscv64;
+    const char* cpu = IsRV64 ? "generic-rv64" : "generic";
+
+    const char* features = IsRV64 ? "+f,+d" : "";
+    llvm::TargetOptions options;
+
+    if (IsRV64)
+      options.MCOptions.ABIName = "lp64d";
+
+    std::unique_ptr<llvm::TargetMachine> tm (
+       target->createTargetMachine(
+        triple,
+        cpu,
+        features,
+        options,
+        llvm::Reloc::PIC_
+       )
+    );
+
+    if (!tm) {
+      llvm::errs() << "Cannot create TargetMachine for " << triple.str() << "\n";
+      return 1;
+    }
+
+    llvm::errs() << "CPU=" << tm->getTargetCPU() 
+                << "features= " << tm->getTargetFeatureString()
+                << "ABI= " << tm->Options.MCOptions.ABIName
+                <<"\n";
+
+                
+
+    llvm::errs() << triple.str() << " -> " << target->getName() << "\n";
+  }
   
     TheJIT = ExitOnErr(llvm::orc::LLJITBuilder().create());
   InitializeModuleAndManagers(); 

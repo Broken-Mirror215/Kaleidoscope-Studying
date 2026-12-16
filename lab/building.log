@@ -1,0 +1,27 @@
+ready> ready> Running pass: PromotePass on weigh (9 instructions)
+Running analysis: DominatorTreeAnalysis on weigh
+Running analysis: AssumptionAnalysis on weigh
+Running analysis: TargetIRAnalysis on weigh
+Running pass: InstCombinePass on weigh (3 instructions)
+Running analysis: LastRunTrackingAnalysis on weigh
+Running analysis: TargetLibraryAnalysis on weigh
+Running analysis: OptimizationRemarkEmitterAnalysis on weigh
+Running analysis: AAManager on weigh
+Running analysis: BasicAA on weigh
+Running analysis: ScopedNoAliasAA on weigh
+Running analysis: TypeBasedAA on weigh
+Running analysis: OuterAnalysisManagerProxy<AnalysisManager<Module>, Function> on weigh
+Running pass: ReassociatePass on weigh (3 instructions)
+Running pass: GVNPass on weigh (3 instructions)
+Running analysis: MemoryDependenceAnalysis on weigh
+Running analysis: LoopAnalysis on weigh
+Running pass: SimplifyCFGPass on weigh (3 instructions)
+define double @weigh(double %x, double %y) {
+entry:
+  %product = fmul double %y, 2.000000e+00
+  %sum = fadd double %x, %product
+  ret double %sum
+}
+ready> ready> ; ModuleID = 'Kaleidoscope'
+source_filename = "Kaleidoscope"
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"

@@ -19,7 +19,7 @@ def weigh(x y) x + y * 2;
 | [5 · 控制流](https://llvm.org/docs/tutorial/MyFirstLanguageFrontend/LangImpl05.html) | `fib` 的条件分支、`printstar` 的循环 | [画 `nested` 的 CFG，给 PHI 配对前驱](#第-5-章-从一条分支找到-phi-的前驱) |
 | [6 · 自定义运算符](https://llvm.org/docs/tutorial/MyFirstLanguageFrontend/LangImpl06.html) | 一元和二元运算符、Mandelbrot 集 | [定义 `@` 和 `~`，改变优先级](#第-6-章-用-kaleidoscope-定义运算符) |
 | [7 · 可变变量](https://llvm.org/docs/tutorial/MyFirstLanguageFrontend/LangImpl07.html) | 可提升的栈槽、赋值、`var`、迭代函数 `fibi` | [写 `sumto`，单跑 `mem2reg`](#第-7-章-用可变变量亲手做一次-mem2reg) |
-| [8 · 生成目标文件](https://llvm.org/docs/tutorial/MyFirstLanguageFrontend/LangImpl08.html) | 选择 target、生成 `output.o`、链接 `average` | [用 C 调用 `weigh`，再看 MIR 与反汇编](#第-8-章-让-c-程序调用你编译的函数) |
+| [8 · 生成目标文件](https://llvm.org/docs/tutorial/MyFirstLanguageFrontend/LangImpl08.html) | 选择 target、生成 `output.o`、链接 `average` | [在 x86-64 上交叉编译到 RISC-V，对照 MIR 与反汇编](#第-8-章-生成目标文件与交叉编译) |
 | [9 · 调试信息](https://llvm.org/docs/tutorial/MyFirstLanguageFrontend/LangImpl09.html) | AOT 模式、`fib.ks`、DWARF、参数与源代码位置 | [在 `weigh` 上设断点、读取参数、移动源代码行](#第-9-章-把机器地址找回源代码行) |
 | [10 · 总结与 LLVM IR](https://llvm.org/docs/tutorial/MyFirstLanguageFrontend/LangImpl10.html) | 语言扩展方向、IR 性质、布局与栈帧技巧 | [从官方建议中选全局变量，自行设计 `global` 语法](#第-10-章-独立加一个全局变量) |
 
@@ -316,18 +316,83 @@ rg -n 'alloca|load |store |phi ' sum.before.ll sum.ssa.ll
 
 **验收。** 在 `sum.before.ll` 给 `total` 和 `i` 各圈出一次读、一次写。在 `sum.ssa.ll` 找到对应 PHI，分别写出首次进入循环和走回边时取的值。对照第 5 章，指出哪个 PHI 是前端为了表达分支结果而创建的，哪些 PHI 是 Pass 为循环中的变量创建的。最后预测当前实现的 `sumto(0)`，再自行加一个条件，使它返回 0。
 
-## 第 8 章 让 C 程序调用你编译的函数
+## 第 8 章 生成目标文件与交叉编译
 
-**官方示例。** 原文编译的是 `average`，另写一个带 `extern "C"` 声明的 C++ 程序与 `output.o` 链接。两个参数取 `3.0` 和 `4.0` 时，调用方输出 `3.5`。[官方 §8.6](https://llvm.org/docs/tutorial/MyFirstLanguageFrontend/LangImpl08.html#putting-it-all-together)
+**本章目标**　在 x86-64 Linux 上运行自己写的编译器，把同一个 `weigh(x y)` 编译成 x86-64 和 RISC-V 64 位目标文件。用 C 验证本机结果，再从 RISC-V 机器指令里找出参数和返回值。
 
-回到手册的 `weigh-demo.ks`。先猜目标文件里应该能查到哪个符号，再给它写一个 C 调用方。第 8 章在 EOF 后选择宿主 triple，用 `TargetRegistry` 查找目标，创建 `TargetMachine`，把 triple 和数据布局设到模块，再由代码生成管线写出 `output.o`。在本章源码中找出 CPU `generic`、空的额外 feature 字符串和 `addPassesToEmitFile` 所在的位置。[官方第 8 章 · 生成目标文件](https://llvm.org/docs/tutorial/MyFirstLanguageFrontend/LangImpl08.html)
+[官方第 8 章](https://llvm.org/docs/tutorial/MyFirstLanguageFrontend/LangImpl08.html) 以宿主为目标。本章把交叉编译加入主线，直接使用自己手写的 [main.cpp](./main.cpp) 和第 7 章程序。先用 `llc` 做对照，再给编译器加入目标选择和文件输出。
+
+**从这里开始**　手写从 8.1 开始。想先观察两种架构的差异，可以直接运行 8.2、8.3 和章末的 MIR 实验。所有命令都从仓库根目录执行。重开 Bash 后先重跑 8.2 的准备命令，重新生成所需的实验文件。
+
+### 8.1 从 JIT 切换到 AOT
+
+先用 [sum.ks](./tests/sum.ks) 追一次模块的所有权。第 7 章的 `HandleDefinition()` 把模块交给 JIT，随后创建空模块。对照[官方 §8.7 的顶层驱动](https://llvm.org/docs/tutorial/MyFirstLanguageFrontend/LangImpl08.html#full-code-listing)，调整它和 `HandleTopLevelExpression()`，保留已生成的 IR，停止即时求值。
+
+**第一步验收**　下面的命令只看 EOF 时 `TheModule->print` 打印的完整模块。先跑第 7 章，再把程序路径换成自己编译的第 8 章版本。改完后应能同时找到 `binary:` 和 `sumto` 两个函数定义。暂时保留为模块提供数据布局的 JIT 初始化，到 8.4 再替换。
 
 ```bash
-build 8
-./toy8 < weigh-demo.ks
-llvm-nm --defined-only output.o
-llvm-objdump -d output.o
-cat > call.c <<'C'
+./kaleidoscope-ch/kaleidoscope-ch7 < tests/sum.ks 2>&1 | sed -n '/^source_filename/,$p'
+```
+
+### 8.2 选择目标并注册后端
+
+宿主是运行编译器的机器，目标是运行所生成代码的机器。把本机的 `x86_64-pc-linux-gnu` 和 `riscv64-unknown-linux-gnu` 拆开，找出架构、厂商、系统和环境各占哪一段。
+
+按[官方 §8.2](https://llvm.org/docs/tutorial/MyFirstLanguageFrontend/LangImpl08.html#choosing-a-target) 用 `sys::getDefaultTargetTriple()` 获取默认目标。找出 `InitializeNativeTarget` 的调用，改为注册编入 LLVM 的目标，再用 `TargetRegistry::lookupTarget` 分别查找两个目标。查找失败时要能看到诊断。
+
+```bash
+llvm-config --host-target --targets-built
+host=$(llvm-config --host-target)
+rv=riscv64-unknown-linux-gnu
+lab=$(mktemp -d)
+printf '%s\n' 'def weigh(x y)' '  x + y * 2;' > "$lab/weigh-demo.ks"
+```
+
+### 8.3 用同一份 IR 理解 TargetMachine
+
+[官方 §8.3](https://llvm.org/docs/tutorial/MyFirstLanguageFrontend/LangImpl08.html#target-machine) 用 `generic` CPU 和空的额外特性串调用 `createTargetMachine`。这里再为 RISC-V 选择 `+f,+d` 浮点扩展和 `lp64d` 调用约定。前者决定可使用哪些浮点指令，后者影响 `double` 参数和返回值通过哪些寄存器传递。
+
+**现在就能做**　第 7 章程序把优化前的函数 IR 写到标准输出。只输入一个 `weigh`，单跑 `mem2reg`，把同一份不带宿主布局的 IR 分别交给两个后端。
+
+```bash
+./kaleidoscope-ch/kaleidoscope-ch7 < "$lab/weigh-demo.ks" 2>"$lab/ch7.log" |
+  opt -S -passes=mem2reg -o "$lab/weigh.ll"
+opt -passes=verify -disable-output "$lab/weigh.ll"
+cat "$lab/weigh.ll"
+
+llc -O2 -mtriple="$host" -filetype=obj "$lab/weigh.ll" -o "$lab/ref-x86.o"
+llc -O2 -mtriple="$rv" -mattr=+f,+d -target-abi=lp64d \
+  -filetype=obj "$lab/weigh.ll" -o "$lab/ref-rv64.o"
+for obj in "$lab/ref-x86.o" "$lab/ref-rv64.o"; do
+  llvm-readobj -h "$obj" | rg 'Machine:|EF_RISCV_FLOAT_ABI'
+  llvm-nm --defined-only "$obj"
+  llvm-objdump -d "$obj"
+done
+```
+
+**控制变量**　保持 `+f,+d`，只把 `lp64d` 改成 `lp64`，另存一份对象，观察入口处的 `a0`、`a1` 和浮点寄存器之间多了哪些移动。再保持 `lp64`，去掉 `-mattr=+f,+d`，用 `llvm-nm -u` 查看是否需要外部浮点辅助函数。
+
+### 8.4 给模块设置目标和数据布局
+
+对照[官方 §8.4](https://llvm.org/docs/tutorial/MyFirstLanguageFrontend/LangImpl08.html#configuring-the-module)，把所选目标的 triple 和 `DataLayout` 一起写入模块，替换 `TheJIT->getDataLayout()`。本项目在生成每个函数时就运行优化 Pass，因此把目标配置放在创建模块之后、进入 `MainLoop()` 之前。切换目标后打印模块头，核对 `target triple` 和 `target datalayout`。
+
+### 8.5 写出目标文件
+
+按[官方 §8.5](https://llvm.org/docs/tutorial/MyFirstLanguageFrontend/LangImpl08.html#emit-object-code) 分清两步。`addPassesToEmitFile` 配置代码生成管线，`run` 在 EOF 后对完整模块执行这条管线。先手写默认的宿主路径，再用以下命令构建并验证。产物放在 8.2 创建的临时目录。
+
+```bash
+clang++ $(llvm-config --cxxflags) -O0 -g main.cpp \
+  $(llvm-config --ldflags --libs all --system-libs) -o "$lab/kaleidoscope-ch8"
+(cd "$lab" && ./kaleidoscope-ch8 < weigh-demo.ks)
+llvm-nm --defined-only "$lab/output.o"
+```
+
+### 8.6 用 C 验证本机结果
+
+[官方 §8.6](https://llvm.org/docs/tutorial/MyFirstLanguageFrontend/LangImpl08.html#putting-it-all-together) 用 C++ 调用 `average(3, 4)` 得到 3.5。这里用 C 调用 `weigh`，先把下面的声明与 `weigh.ll` 里的参数和返回类型逐项对照。若先验证 8.3 的参考文件，把链接命令中的 `output.o` 换成 `ref-x86.o`。
+
+```bash
+cat > "$lab/call.c" <<'C'
 #include <stdio.h>
 
 extern double weigh(double, double);
@@ -337,21 +402,46 @@ int main(void) {
     return 0;
 }
 C
-clang call.c output.o -o call
-./call
+clang "$lab/call.c" "$lab/output.o" -o "$lab/call"
+"$lab/call"
 ```
 
-**验收。** 符号表里有 `weigh`，可执行程序的结果与你开头的手算一致。把 C 原型的参数和返回值与 `weigh.ll` 的 `define` 逐项对照。
+### 交叉编译验收 · 让自己的编译器选择目标
 
-**接到你熟悉的后端。** 用第 3 章保存的同一个 `weigh.ll` 固定宿主 triple、通用 CPU、默认 feature 和 `-O0`，停在指令选择之后。打开 `weigh.mir` 的 `body:`，定位乘、加和返回。再看 `output.o` 的反汇编，试着解释为什么源码的 `y * 2` 在本机也可以实现为 `y + y`。两次观察的输入阶段和优化设置要分别记录。[LLVM 的 llc 命令参考](https://llvm.org/docs/CommandGuide/llc.html)
+**手写扩展**　增加 `--target=<triple>`。省略时使用宿主，选择 RISC-V 时使用 8.3 的 `+f,+d` 和 `lp64d`。完成后用 8.5 的编译命令重新构建。两个目标各用一个目录，保留各自的 `output.o`。
 
 ```bash
-llc -mtriple="$(llvm-config --host-target)" -mcpu=generic -O0 \
-  -stop-after=finalize-isel -verify-machineinstrs weigh.ll -o weigh.mir
-rg -n 'body:|bb\.0|MULSD|ADDSD|RET' weigh.mir
+for triple in "$host" "$rv"; do
+  mkdir -p "$lab/$triple"
+  (
+    cd "$lab/$triple" || exit 1
+    ../kaleidoscope-ch8 --target="$triple" < ../weigh-demo.ks || exit 1
+    llvm-readobj -h output.o | rg 'Machine:|EF_RISCV_FLOAT_ABI'
+    llvm-nm --defined-only output.o
+    llvm-objdump -d output.o
+  )
+done
+```
+
+对照 8.3 的两份参考文件，检查架构、`weigh` 定义和传参方式。再故意给一个未知架构，确认编译器报错退出。能在 x86-64 上生成并核对 RISC-V 目标文件，就完成了交叉编译实验。用匹配的工具链链接并在 RISC-V 硬件或模拟器上运行留作选做。
+
+### 后端对照 · 乘法在哪一步变成了加法
+
+固定 8.3 的输入，在指令选择后导出机器 IR（MIR）。先比较 `-O2` 下 `body` 中的指令和两份参考目标文件的反汇编。再看 `-O0` 的 MIR，分别记录两个后端的变化。
+
+```bash
+for level in O2 O0; do
+  llc "-$level" -mtriple="$host" -stop-after=finalize-isel -verify-machineinstrs \
+    "$lab/weigh.ll" -o "$lab/x86-$level.mir"
+  llc "-$level" -mtriple="$rv" -mattr=+f,+d -target-abi=lp64d \
+    -stop-after=finalize-isel -verify-machineinstrs "$lab/weigh.ll" -o "$lab/rv64-$level.mir"
+  rg 'body:|liveins:|MULSD|ADDSD|FMUL_D|FADD_D|RET' "$lab/"*-"$level".mir
+done
 ```
 
 ## 第 9 章 把机器地址找回源代码行
+
+沿用第 8 章的本机输入和 C 调用方。若文件还在临时目录，可在仓库根目录执行 `cp --update=none "$lab/weigh-demo.ks" "$lab/call.c" .`。也可以用 8.2 和 8.6 中的内容重新准备这两个文件。
 
 **官方示例。** 用 `fib.ks` 里的斐波那契函数观察调试信息。先看驱动怎样切换为提前编译（AOT）模式、记录 token 位置并把位置带入 AST，再依次找编译单元、函数、指令位置和参数变量的元数据。下面换用两行的 `weigh`，可以准确预测断点会落在哪一行。[官方 §9.3–9.8](https://llvm.org/docs/tutorial/MyFirstLanguageFrontend/LangImpl09.html#ahead-of-time-compilation-mode)
 
@@ -458,9 +548,12 @@ flowchart TD
 </details>
 
 <details>
-<summary>第 8～10 章 · 链接、源码行与独立扩展</summary>
+<summary>第 8～10 章 · 交叉编译、源码行与独立扩展</summary>
 
-- `llvm-nm` 显示已定义的 `weigh`，C 调用方输出 11。第 9 章的对象文件应能通过 `llvm-dwarfdump --verify`，调试器把第 2 行断点解析到 `weigh`。现场停下后，检查参数 `x = 3`、`y = 4`。
+- 第 8 章两份对象都定义 `weigh`。本机对象标记为 `EM_X86_64`，C 调用方输出 11。RISC-V 对象标记为 `EM_RISCV` 和 `EF_RISCV_FLOAT_ABI_DOUBLE`，`lp64d` 下两个实参从 `fa0`、`fa1` 传入，结果由 `fa0` 返回。
+- 本机 LLVM 23.1.4 的对照实验中，`weigh.ll` 保留 `fmul`，`-O2` 指令选择后的 MIR 已用两次加法完成计算。降到 `-O0` 后，x86-64 出现 `MULSDrr`，RISC-V 仍用两条 `FADD_D`。
+- 保留浮点扩展并改用 `lp64` 时能看到整数与浮点寄存器之间的移动。去掉浮点扩展后可以看到未定义符号 `__adddf3`。
+- 第 9 章的对象文件应能通过 `llvm-dwarfdump --verify`，调试器把第 2 行断点解析到 `weigh`。现场停下后，检查参数 `x = 3`、`y = 4`。
 - 全局变量题先看顶层驱动。词法器认识 `global` 后，驱动还要把这个 token 分派给新的解析分支。如果卡在名字查找，模块拥有 `GlobalVariable`，局部查找失败后再查 `Module::getNamedGlobal`。取到全局对象时得到的是地址，要读出其中的 `double`。[LLVM 语言参考中的全局变量](https://llvm.org/docs/LangRef.html#global-variables)
 
 </details>
