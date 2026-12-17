@@ -1,0 +1,87 @@
+--- |
+  ; ModuleID = 'keep.ll'
+  source_filename = "<stdin>"
+  target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+  target triple = "x86_64-pc-linux-gnu"
+  
+  define double @keep(double %x, double %y) {
+  entry:
+    %product = fmul double %y, 2.000000e+00
+    %sum = fadd double %x, %product
+    %sum6 = fadd double %sum, %y
+    ret double %sum6
+  }
+...
+---
+name:            keep
+alignment:       1
+exposesReturnsTwice: false
+legalized:       false
+regBankSelected: false
+selected:        false
+failedISel:      false
+tracksRegLiveness: true
+hasWinCFI:       false
+noPhis:          false
+isSSA:           true
+noVRegs:         false
+hasFakeUses:     false
+callsEHReturn:   false
+callsUnwindInit: false
+hasEHContTarget: false
+hasEHScopes:     false
+hasEHFunclets:   false
+isOutlined:      false
+debugInstrRef:   true
+failsVerification: false
+tracksDebugUserValues: false
+registers:
+  - { id: 0, class: fr64, preferred-register: '', flags: [  ] }
+  - { id: 1, class: fr64, preferred-register: '', flags: [  ] }
+  - { id: 2, class: fr64, preferred-register: '', flags: [  ] }
+  - { id: 3, class: fr64, preferred-register: '', flags: [  ] }
+  - { id: 4, class: fr64, preferred-register: '', flags: [  ] }
+liveins:
+  - { reg: '$xmm0', virtual-reg: '%0' }
+  - { reg: '$xmm1', virtual-reg: '%1' }
+frameInfo:
+  isFrameAddressTaken: false
+  isReturnAddressTaken: false
+  hasStackMap:     false
+  hasPatchPoint:   false
+  stackSize:       0
+  offsetAdjustment: 0
+  maxAlignment:    1
+  adjustsStack:    false
+  hasCalls:        false
+  framePointerPolicy: none
+  stackProtector:  ''
+  functionContext: ''
+  maxCallFrameSize: 4294967295
+  cvBytesOfCalleeSavedRegisters: 0
+  hasOpaqueSPAdjustment: false
+  hasVAStart:      false
+  hasMustTailInVarArgFunc: false
+  hasTailCall:     false
+  isCalleeSavedInfoValid: false
+  localFrameSize:  0
+fixedStack:      []
+stack:           []
+entry_values:    []
+callSites:       []
+debugValueSubstitutions: []
+constants:       []
+machineFunctionInfo:
+  amxProgModel:    None
+body:             |
+  bb.0.entry:
+    liveins: $xmm0, $xmm1
+  
+    %1:fr64 = COPY $xmm1
+    %0:fr64 = COPY $xmm0
+    %2:fr64 = nofpexcept ADDSDrr %1, %1, implicit $mxcsr
+    %3:fr64 = nofpexcept ADDSDrr %0, killed %2, implicit $mxcsr
+    %4:fr64 = nofpexcept ADDSDrr %3, %1, implicit $mxcsr
+    $xmm0 = COPY %4
+    RET 0, $xmm0
+...

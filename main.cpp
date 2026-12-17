@@ -33,7 +33,10 @@
 #include "llvm/TargetParser/Triple.h"
 #include "llvm/Target/TargetMachine.h"
 #include "llvm/Target/TargetOptions.h"
-
+#include <system_error>
+#include "llvm/IR/LegacyPassManager.h"
+#include "llvm/Support/FileSystem.h"
+#include "llvm/ADT/StringRef.h"
 
 
 
@@ -797,10 +800,13 @@ static std::unique_ptr<llvm::ModuleAnalysisManager> TheMAM;
 static std::unique_ptr<llvm::PassInstrumentationCallbacks> ThePIC;
 static std::unique_ptr<llvm::StandardInstrumentations> TheSI;
 
-static void InitializeModuleAndManagers() {
+static void InitializeModuleAndManagers(const llvm::TargetMachine& tm) {
   TheContext = std::make_unique<llvm::LLVMContext>();
   TheModule = std::make_unique<llvm::Module>("Kaleidoscope",*TheContext);
-  TheModule->setDataLayout(TheJIT->getDataLayout());
+  //TheModule->setDataLayout(TheJIT->getDataLayout());
+  const auto& triple = tm.getTargetTriple();
+  TheModule->setTargetTriple(triple);
+  TheModule->setDataLayout(triple.computeDataLayout());
   Builder = std::make_unique<llvm::IRBuilder<>>(*TheContext);
 
   TheFPM = std::make_unique<llvm::FunctionPassManager>();
@@ -1058,22 +1064,21 @@ llvm::Function* FunctionAST::codegen() {
     Builder->CreateStore(&arg,slot);
     NamedValues[arg.getName().str()] = slot;
   }
-    if (auto* value = Body->codegen()) {
-      Builder->CreateRet(value);
-        if (!llvm::verifyFunction(*fn,&llvm::errs())) {
-          fn->print(llvm::outs());
-          TheFPM->run(*fn,*TheFAM);
-          const std::string name = Proto->getName();
-          if (name != "__anon_expr") {
-              if (Proto->IsBinaryOp()) {
-                BinopPrecedence[Proto->GetOperatorName()] = Proto->GetBinaryPrecedence();
-              }
-            FunctionsProtos[name]  = std::move(Proto);
+  if (auto* value = Body->codegen()) {
+    Builder->CreateRet(value);
+    if (!llvm::verifyFunction(*fn,&llvm::errs())) {
+      fn->print(llvm::outs());
+      TheFPM->run(*fn,*TheFAM);
+      const std::string name = Proto->getName();
+        if (name != "__anon_expr") {
+          if (Proto->IsBinaryOp()) {
+            BinopPrecedence[Proto->GetOperatorName()] = Proto->GetBinaryPrecedence();
           }
-          
-          return fn;
-        }
+        FunctionsProtos[name]  = std::move(Proto);
+        }  
+  return fn;
     }
+  }
   
   Builder->ClearInsertionPoint();
   if (decl) 
@@ -1159,7 +1164,7 @@ extern "C" double putchard(double value) {
   return 0.0;
 }
 
-int main() {
+int main(int argc,char** argv) {
   // Install standard binary operators.
   // 1 is lowest precedence.
   // llvm::InitializeNativeTarget();//注册本机目标的代码生成后端
@@ -1171,15 +1176,24 @@ int main() {
   llvm::InitializeAllTargetMCs();//注册机器指令、寄存器、指令编码等底层组件
   llvm::InitializeAllAsmParsers();//注册汇编解析器
   llvm::InitializeAllAsmPrinters();//注册汇编输出组件
-  const llvm::Triple host (
-    llvm::sys::getDefaultTargetTriple());
-  
-  const llvm::Triple rv ("riscv64-pc-linux-gnu");
+    
+  llvm::Triple triple(llvm::sys::getDefaultTargetTriple());
 
-  //根据Triple 查找已经注册的后端
-  for (const auto& triple :{host,rv}) {
+  if (argc > 1) {
+    llvm::StringRef arg(argv[1]);
+
+    if (argc !=2 ||
+        !arg.consume_front("--target=")||
+        arg.empty()){
+        llvm::errs() << "Usage: " << argv[0]
+                    <<" [--target=<triple>]\n";
+        return 1;
+        }
+  triple = llvm::Triple(arg);
+  }
+
+
     std::string error;
-
     const auto* target = llvm::TargetRegistry::lookupTarget(triple,error);
     if (!target){
       llvm::errs() << triple.str() << " -> " << error << "\n";
@@ -1217,12 +1231,11 @@ int main() {
                 <<"\n";
 
                 
-
-    llvm::errs() << triple.str() << " -> " << target->getName() << "\n";
-  }
+  llvm::errs() << triple.str() << " -> " << target->getName() << "\n";
   
-    TheJIT = ExitOnErr(llvm::orc::LLJITBuilder().create());
-  InitializeModuleAndManagers(); 
+  
+  //TheJIT = ExitOnErr(llvm::orc::LLJITBuilder().create());
+  InitializeModuleAndManagers(*tm); 
   BinopPrecedence['='] = 2;
   BinopPrecedence['<'] = 10;
   BinopPrecedence['+'] = 20;
@@ -1238,5 +1251,26 @@ int main() {
   MainLoop();
   TheModule->print(llvm::errs(),nullptr);
 
+  std::error_code ec;
+  llvm::raw_fd_ostream dest (
+    "output.o",
+    ec,
+    llvm::sys::fs::OF_None);
+
+  if (ec) {
+    llvm::errs() << "Cannot open output.o" << ec.message() << "\n";
+    return 1;
+  }
+    
+  llvm::legacy::PassManager codegen;
+  auto filetype = llvm::CodeGenFileType::ObjectFile;
+
+  if (tm->addPassesToEmitFile(codegen,dest,nullptr,filetype)) {
+    llvm::errs() << "Cannot emit an object file for" << triple.str() << "\n";
+    return 1;
+  } 
+
+  codegen.run(*TheModule);
+  dest.flush();
   return 0;
 }
