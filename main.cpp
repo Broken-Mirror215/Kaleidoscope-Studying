@@ -37,6 +37,10 @@
 #include "llvm/IR/LegacyPassManager.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/IR/DIBuilder.h"
+#include "llvm/BinaryFormat/Dwarf.h"
+#include "llvm/ADT/SmallVector.h"
+
 
 
 
@@ -73,6 +77,28 @@ enum Token {
 
 static std::string IdentifierStr; // Filled in if tok_identifier
 static double NumVal;             // Filled in if tok_number
+struct SourceLocation {
+  int Line;
+  int Col;
+};
+static SourceLocation CurLoc{};
+static SourceLocation LexLoc{1,0};
+
+//LexLoc记录词法当前读到的字符位置，CurLoc保存当前Token的起始位置
+static int advance() {
+  int ch =getchar();
+
+  if (ch == '\n' || ch == '\r') {
+    ++LexLoc.Line;
+    LexLoc.Col=0;
+  }
+  else if (ch !=EOF) {
+    ++LexLoc.Col;
+  }
+
+  return ch;
+}
+
 
 /// gettok - Return the next token from standard input.
 static int gettok() {
@@ -80,11 +106,12 @@ static int gettok() {
 
   // Skip any whitespace.
   while (isspace(LastChar))
-    LastChar = getchar();
+    LastChar = advance();
 
+  CurLoc =LexLoc;
   if (isalpha(LastChar) || LastChar == '_') { // identifier: [a-zA-Z][a-zA-Z0-9]*
     IdentifierStr = LastChar;
-    while (isalnum((LastChar = getchar())) || LastChar == '_')
+    while (isalnum((LastChar = advance())) || LastChar == '_')
       IdentifierStr += LastChar;
 
     if (IdentifierStr == "def")
@@ -114,7 +141,7 @@ static int gettok() {
     std::string NumStr;
     do {
       NumStr += LastChar;
-      LastChar = getchar();
+      LastChar = advance();
     } while (isdigit(LastChar) || LastChar == '.');
 
     NumVal = strtod(NumStr.c_str(), nullptr);
@@ -124,7 +151,7 @@ static int gettok() {
   if (LastChar == '#') {
     // Comment until end of line.
     do
-      LastChar = getchar();
+      LastChar = advance();
     while (LastChar != EOF && LastChar != '\n' && LastChar != '\r');
 
     if (LastChar != EOF)
@@ -137,7 +164,7 @@ static int gettok() {
 
   // Otherwise, just return the character as its ascii value.
   int ThisChar = LastChar;
-  LastChar = getchar();
+  LastChar = advance();
   return ThisChar;
 }
 
@@ -152,6 +179,12 @@ class ExprAST {
 public:
   virtual ~ExprAST() = default;
   virtual llvm::Value * codegen() = 0;
+  SourceLocation Loc;
+
+  ExprAST(SourceLocation pos =CurLoc) : Loc(pos) {}
+
+  int getLine() const {return Loc.Line;}
+  int getCol() const {return Loc.Col;}
 };
 
 /// NumberExprAST - Expression class for numeric literals like "1.0".
@@ -169,10 +202,11 @@ public:
   std::unique_ptr<ExprAST> Then;
   std::unique_ptr<ExprAST> Else;
 
-  IfExprAST(std::unique_ptr<ExprAST> Cond,
+  IfExprAST(SourceLocation pos,std::unique_ptr<ExprAST> Cond,
             std::unique_ptr<ExprAST> Then,
             std::unique_ptr<ExprAST> Else)
-            : Cond (std::move(Cond)),
+            : ExprAST(pos),
+              Cond (std::move(Cond)),
               Then(std::move(Then)),
               Else(std::move(Else))
             {}
@@ -207,7 +241,7 @@ class VariableExprAST : public ExprAST {
   std::string Name;
 
 public:
-  VariableExprAST(const std::string &Name) : Name(Name) {}
+  VariableExprAST(SourceLocation pos,const std::string &Name) : ExprAST(pos),Name(Name) {}
   llvm::Value * codegen()  override;
 
   const std::string& getName() const {
@@ -249,9 +283,9 @@ class BinaryExprAST : public ExprAST {
   std::unique_ptr<ExprAST> LHS, RHS;
 
 public:
-  BinaryExprAST(char Op, std::unique_ptr<ExprAST> LHS,
+  BinaryExprAST(SourceLocation pos,char Op, std::unique_ptr<ExprAST> LHS,
                 std::unique_ptr<ExprAST> RHS)
-      : Op(Op), LHS(std::move(LHS)), RHS(std::move(RHS)) {}
+      :ExprAST(pos),Op(Op), LHS(std::move(LHS)), RHS(std::move(RHS)) {}
 
   llvm::Value * codegen()  override;
 };
@@ -262,9 +296,9 @@ class CallExprAST : public ExprAST {
   std::vector<std::unique_ptr<ExprAST>> Args;
 
 public:
-  CallExprAST(const std::string &Callee,
+  CallExprAST(SourceLocation pos,const std::string &Callee,
               std::vector<std::unique_ptr<ExprAST>> Args)
-      : Callee(Callee), Args(std::move(Args)) {}
+      : ExprAST(pos), Callee(Callee), Args(std::move(Args)) {}
   
   llvm::Value * codegen()  override;
 };
@@ -273,14 +307,15 @@ public:
 /// which captures its name, and its argument names (thus implicitly the number
 /// of arguments the function takes).
 class PrototypeAST {
+  SourceLocation Loc;
   std::string Name;
   std::vector<std::string> Args;
   bool IsOperator;
   unsigned Precedence;
 
 public:
-  PrototypeAST(const std::string &Name, std::vector<std::string> Args,bool isoperator =false, unsigned Prec = 0)
-      : Name(Name), Args(std::move(Args)),IsOperator(isoperator),Precedence(Prec){}
+  PrototypeAST(SourceLocation pos,const std::string &Name, std::vector<std::string> Args,bool isoperator =false, unsigned Prec = 0)
+      : Loc(pos),Name(Name), Args(std::move(Args)),IsOperator(isoperator),Precedence(Prec){}
 
   const std::string &getName() const { return Name; }
   llvm::Function* codegen();
@@ -302,6 +337,9 @@ public:
     return Precedence;
   }
 
+  unsigned getLine() const {
+    return Loc.Line;
+  }
 };
 
 
@@ -387,11 +425,11 @@ static std::unique_ptr<ExprAST> ParseParenExpr() {
 ///   ::= identifier '(' expression* ')'
 static std::unique_ptr<ExprAST> ParseIdentifierExpr() {
   std::string IdName = IdentifierStr;
-
+  const SourceLocation idLoc = CurLoc;
   getNextToken(); // eat identifier.
 
   if (CurTok != '(') // Simple variable ref.
-    return std::make_unique<VariableExprAST>(IdName);
+    return std::make_unique<VariableExprAST>(idLoc,IdName);
 
   // Call.
   getNextToken(); // eat (
@@ -415,10 +453,11 @@ static std::unique_ptr<ExprAST> ParseIdentifierExpr() {
   // Eat the ')'.
   getNextToken();
 
-  return std::make_unique<CallExprAST>(IdName, std::move(Args));
+  return std::make_unique<CallExprAST>(idLoc,IdName, std::move(Args));
 }
 
 static std::unique_ptr<ExprAST> ParseIfExpr() {
+  const SourceLocation ifLoc =CurLoc;
   getNextToken();
 
   auto cond = ParseExpression();
@@ -447,7 +486,7 @@ static std::unique_ptr<ExprAST> ParseIfExpr() {
     return nullptr;
   }
 
-  return std::make_unique<IfExprAST>(std::move(cond),std::move(thenExpr),std::move(elseExpr));
+  return std::make_unique<IfExprAST>(ifLoc,std::move(cond),std::move(thenExpr),std::move(elseExpr));
 
 
 
@@ -494,8 +533,8 @@ static std::unique_ptr<ExprAST> ParseFroExpr () {
   auto body = ParseExpression();
   if (!body)
     return nullptr;
-  
-    return std::make_unique<ForExprAST>(
+
+  return std::make_unique<ForExprAST>(
       varName,std::move(start),std::move(end),std::move(step),std::move(body));
 }
 
@@ -592,6 +631,7 @@ static std::unique_ptr<ExprAST> ParseBinOpRHS(int ExprPrec,
 
     // Okay, we know this is a binop.
     int BinOp = CurTok;
+    const SourceLocation binLoc = CurLoc;
     getNextToken(); // eat binop
 
     // Parse the primary expression after the binary operator.
@@ -610,7 +650,7 @@ static std::unique_ptr<ExprAST> ParseBinOpRHS(int ExprPrec,
 
     // Merge LHS/RHS.
     LHS =
-        std::make_unique<BinaryExprAST>(BinOp, std::move(LHS), std::move(RHS));
+        std::make_unique<BinaryExprAST>(binLoc,BinOp, std::move(LHS), std::move(RHS));
   }
 }
 
@@ -628,7 +668,7 @@ static std::unique_ptr<ExprAST> ParseExpression() {
 /// prototype
 ///   ::= id '(' id* ')'
 static std::unique_ptr<PrototypeAST> ParsePrototype() {
-
+  const SourceLocation fnLoc = CurLoc;
   std::string FnName;
   unsigned Kind =0;
   unsigned BinaryPrecedence = 30;
@@ -685,7 +725,7 @@ static std::unique_ptr<PrototypeAST> ParsePrototype() {
 
   if (Kind && ArgNames.size() != Kind) 
     return LogErrorP("Invaild number of operands for operator");
-  return std::make_unique<PrototypeAST>(FnName, std::move(ArgNames),Kind!=0,BinaryPrecedence);
+  return std::make_unique<PrototypeAST>(fnLoc,FnName, std::move(ArgNames),Kind!=0,BinaryPrecedence);
 }
 
 /// definition ::= 'def' prototype expression
@@ -702,9 +742,10 @@ static std::unique_ptr<FunctionAST> ParseDefinition() {
 
 /// toplevelexpr ::= expression
 static std::unique_ptr<FunctionAST> ParseTopLevelExpr() {
+  const SourceLocation fnLoc =CurLoc;
   if (auto E = ParseExpression()) {
     // Make an anonymous proto.
-    auto Proto = std::make_unique<PrototypeAST>("__anon_expr",
+    auto Proto = std::make_unique<PrototypeAST>(fnLoc,"main",
                                                 std::vector<std::string>());
     return std::make_unique<FunctionAST>(std::move(Proto), std::move(E));
   }
@@ -730,6 +771,46 @@ llvm::Value* NumberExprAST::codegen() {
 
 static std::map<std::string, llvm::AllocaInst*> NamedValues;
 static std::unique_ptr<llvm::IRBuilder<>> Builder; 
+
+static std::unique_ptr<llvm::DIBuilder> DBuilder;
+
+struct DebugInfo {
+  llvm::DICompileUnit* TheCU = nullptr;
+  llvm::DIType* DblTy = nullptr;
+
+  llvm::DIType* getDoubleTy() {
+    if (!DblTy)
+      DblTy = DBuilder->createBasicType("double",64,llvm::dwarf::DW_ATE_float);
+    return DblTy;
+  }
+
+  std::vector<llvm::DIScope*> LexicalBlocks;
+
+  void emitLocation(const ExprAST* node) {
+    if (!node || LexicalBlocks.empty()) {
+      Builder->SetCurrentDebugLocation(llvm::DebugLoc());
+      return;
+    }
+    auto* scope = LexicalBlocks.back();
+    Builder->SetCurrentDebugLocation(llvm::DILocation::get(
+        *TheContext, node->getLine(), node->getCol(), scope));
+  }
+};
+
+static DebugInfo KSDbgInfo;
+
+static llvm::DISubroutineType* CreateFunctionType(unsigned numArgs) {
+  auto* dbl =KSDbgInfo.getDoubleTy();
+
+  llvm::SmallVector<llvm::Metadata*,8> types;
+  types.push_back(dbl);
+  for (unsigned i = 0; i < numArgs; ++i)
+    types.push_back(dbl);
+
+  return DBuilder->createSubroutineType(DBuilder->getOrCreateTypeArray(types));
+
+}
+
 static llvm::AllocaInst* CreateEntryBlockAlloca (llvm::Function* fn, llvm::StringRef name) {
   auto& entry = fn->getEntryBlock();
   llvm::IRBuilder<> tmp(&entry,entry.begin());
@@ -742,12 +823,12 @@ static llvm::Value* LogErrorV(const char * message) {
   }
 
 llvm::Value* VariableExprAST::codegen() {
-    auto* slot =NamedValues[Name];
+  auto* slot = NamedValues[Name];
+  if (!slot)
+    return LogErrorV("Unknown variable name");
 
-    if (!slot) 
-      return LogErrorV("Unknown variable name");
-    
-    return Builder->CreateLoad(slot->getAllocatedType(),slot,Name);
+  KSDbgInfo.emitLocation(this);
+  return Builder->CreateLoad(slot->getAllocatedType(), slot, Name);
 }
 
 llvm::Value* VarExprAST::codegen() {
@@ -862,15 +943,18 @@ llvm::Value* BinaryExprAST::codegen() {
     if (it == NamedValues.end() || !it->second )
       return LogErrorV("Unknown variable name");
 
+    KSDbgInfo.emitLocation(this);
     Builder->CreateStore(value, it->second);
     return value;
-  
-    }
+  }
   llvm::Value* left = LHS->codegen();
   llvm::Value* right = RHS->codegen();
   if (!left || !right) {
     return nullptr;
   }
+
+  // 子表达式会改变 Builder 的当前位置，生成运算指令前恢复运算符的位置。
+  KSDbgInfo.emitLocation(this);
   switch(Op) {
     case '+':
       return Builder->CreateFAdd(left,right,"sum");
@@ -902,6 +986,7 @@ llvm::Value* IfExprAST::codegen() {
     return nullptr;
   }
 
+  KSDbgInfo.emitLocation(this);
   condValue = Builder->CreateFCmpONE(
     condValue,llvm::ConstantFP::get(*TheContext,llvm::APFloat(0.0)),
   "ifcond");
@@ -917,6 +1002,7 @@ llvm::Value* IfExprAST::codegen() {
   auto* thenValue = Then->codegen();
   if (!thenValue)
     return nullptr;
+  KSDbgInfo.emitLocation(Then.get());
   Builder->CreateBr(mergeBB);
   auto *thenEndBB = Builder->GetInsertBlock();
 
@@ -924,10 +1010,12 @@ llvm::Value* IfExprAST::codegen() {
   auto* elseValue =Else->codegen();
   if (!elseValue)
     return nullptr;
+  KSDbgInfo.emitLocation(Else.get());
   Builder->CreateBr(mergeBB); //这是生成跳转了。
   auto* elseEndBB = Builder->GetInsertBlock();
 
   Builder->SetInsertPoint(mergeBB);
+  KSDbgInfo.emitLocation(this);
   auto* phi =Builder->CreatePHI(llvm::Type::getDoubleTy(*TheContext),2,"iftmp");
   phi->addIncoming(thenValue,thenEndBB);
   phi->addIncoming(elseValue,elseEndBB);
@@ -1028,6 +1116,7 @@ llvm::Value* CallExprAST::codegen() {
       argValues.push_back(value);
   }
 
+  KSDbgInfo.emitLocation(this);
   return Builder->CreateCall(fn,argValues,"calltmp");
 
 }
@@ -1056,30 +1145,60 @@ llvm::Function* FunctionAST::codegen() {
 
   auto* entry = llvm::BasicBlock::Create(*TheContext,"entry",fn);
   Builder->SetInsertPoint(entry);
+  auto* cu =KSDbgInfo.TheCU;
+
+  const unsigned line = Proto->getLine();
+
+  auto* file =DBuilder->createFile(cu->getFilename(),cu->getDirectory());
+  auto* sp = DBuilder->createFunction(file,
+                                      Proto->getName(),
+                                      llvm::StringRef(),
+                                      file,
+                                      line,
+                                      CreateFunctionType(fn->arg_size()),
+                                      line,
+                                      llvm::DINode::FlagPrototyped,
+                                      llvm::DISubprogram::SPFlagDefinition);
+  fn->setSubprogram(sp);
+  KSDbgInfo.LexicalBlocks.push_back(sp);
+  KSDbgInfo.emitLocation(nullptr);
 
   NamedValues.clear();
+  unsigned argIdx = 0;
 
-  for (auto & arg : fn->args()) {
-    auto* slot = CreateEntryBlockAlloca(fn,arg.getName());
-    Builder->CreateStore(&arg,slot);
+  for (auto& arg : fn->args()) {
+    auto* slot = CreateEntryBlockAlloca(fn, arg.getName());
+
+    // DWARF 的形参编号从 1 开始，将每个形参关联到自己的栈槽。
+    auto* param = DBuilder->createParameterVariable(
+        sp, arg.getName(), ++argIdx, file, line, KSDbgInfo.getDoubleTy(), true);
+    auto* loc = llvm::DILocation::get(*TheContext, line, 0, sp);
+    DBuilder->insertDeclare(slot, param, DBuilder->createExpression(),
+                            loc, Builder->GetInsertBlock());
+
+    Builder->CreateStore(&arg, slot);
     NamedValues[arg.getName().str()] = slot;
   }
+
+  KSDbgInfo.emitLocation(Body.get());
+
   if (auto* value = Body->codegen()) {
     Builder->CreateRet(value);
     if (!llvm::verifyFunction(*fn,&llvm::errs())) {
-      fn->print(llvm::outs());
-      TheFPM->run(*fn,*TheFAM);
+      //fn->print(llvm::outs());
+      //TheFPM->run(*fn,*TheFAM);
       const std::string name = Proto->getName();
-        if (name != "__anon_expr") {
-          if (Proto->IsBinaryOp()) {
-            BinopPrecedence[Proto->GetOperatorName()] = Proto->GetBinaryPrecedence();
-          }
-        FunctionsProtos[name]  = std::move(Proto);
-        }  
-  return fn;
+      if (name != "__anon_expr") {
+        if (Proto->IsBinaryOp()) {
+          BinopPrecedence[Proto->GetOperatorName()] = Proto->GetBinaryPrecedence();
+        }
+        FunctionsProtos[name] = std::move(Proto);
+      }
+      KSDbgInfo.LexicalBlocks.pop_back();
+      return fn;
     }
   }
-  
+  KSDbgInfo.LexicalBlocks.pop_back();
   Builder->ClearInsertionPoint();
   if (decl) 
     fn->deleteBody();
@@ -1095,9 +1214,10 @@ llvm::Function* FunctionAST::codegen() {
 
 static void HandleDefinition() {
   if (auto ast = ParseDefinition()) {
-    if (auto * fn =ast->codegen()) 
+    if (!ast->codegen())
     {
-      fn->print(llvm::errs());
+      //fn->print(llvm::errs());
+      llvm::errs() << "Error generating function definition\n";
     }
   }
   else 
@@ -1110,11 +1230,13 @@ static void HandleExtern() {
     getNextToken();
     return;
   }
-  if (auto* fn =proto->codegen()){
-    fn->print(llvm::errs());
+  if (proto->codegen()){
+    //fn->print(llvm::errs());
     const std::string name =proto->getName();
     FunctionsProtos[name] = std::move(proto);
   }
+  else
+    llvm::errs() << "Error generating extern declaration\n";
 }
 
 static void HandleTopLevelExpression() {
@@ -1123,13 +1245,14 @@ static void HandleTopLevelExpression() {
     getNextToken();
     return;
   }
-  ast->codegen();
+  if (!ast->codegen())
+    llvm::errs() <<"Error generating top-level expression\n";
 }
 
 /// top ::= definition | external | expression | ';'
 static void MainLoop() {
   while (true) {
-    fprintf(stderr, "ready> ");
+    //fprintf(stderr, "ready> ");
     switch (CurTok) {
     case tok_eof:
       return;
@@ -1225,17 +1348,30 @@ int main(int argc,char** argv) {
       return 1;
     }
 
-    llvm::errs() << "CPU=" << tm->getTargetCPU() 
+    /*llvm::errs() << "CPU=" << tm->getTargetCPU()
                 << "features= " << tm->getTargetFeatureString()
                 << "ABI= " << tm->Options.MCOptions.ABIName
-                <<"\n";
+                <<"\n";*/
 
                 
-  llvm::errs() << triple.str() << " -> " << target->getName() << "\n";
+  //llvm::errs() << triple.str() << " -> " << target->getName() << "\n";
   
   
   //TheJIT = ExitOnErr(llvm::orc::LLJITBuilder().create());
   InitializeModuleAndManagers(*tm); 
+  TheModule->addModuleFlag(llvm::Module::Warning,
+                            "Debug Info Version",
+                            llvm::DEBUG_METADATA_VERSION);
+  DBuilder = std::make_unique<llvm::DIBuilder>(*TheModule);
+  auto* file =DBuilder->createFile("fib.ks",".");
+  KSDbgInfo.TheCU = DBuilder->createCompileUnit(
+                llvm::dwarf::DW_LANG_C,
+                file,
+                "Kaleidoscope Compiler",
+                false,
+                "",
+                0
+  );
   BinopPrecedence['='] = 2;
   BinopPrecedence['<'] = 10;
   BinopPrecedence['+'] = 20;
@@ -1244,13 +1380,15 @@ int main(int argc,char** argv) {
   BinopPrecedence['/'] = 40;
 
   // Prime the first token.
-  fprintf(stderr, "ready> ");
+  //fprintf(stderr, "ready> ");
   getNextToken();
 
   // Run the main "interpreter loop" now.
   MainLoop();
+  DBuilder->finalize();
   TheModule->print(llvm::errs(),nullptr);
 
+#if 0
   std::error_code ec;
   llvm::raw_fd_ostream dest (
     "output.o",
@@ -1272,5 +1410,6 @@ int main(int argc,char** argv) {
 
   codegen.run(*TheModule);
   dest.flush();
+#endif
   return 0;
 }
