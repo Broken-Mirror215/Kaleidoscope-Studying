@@ -9,18 +9,18 @@
 | 1 · 词法分析 | 识别关键字、数值、注释和标识符，允许名字包含下划线 | [gettok](../main.cpp#L104) |
 | 2 · 解析与 AST | 用递归下降和运算符优先级建树。`x + y * 2` 的根是 `+`，右子树是 `y * 2` | [表达式解析](../main.cpp#L621) |
 | 3 · LLVM IR | 用 `IRBuilder` 生成函数、调用和算术指令，沿 `fmul → fadd → ret` 追踪结果 | [BinaryExprAST](../main.cpp#L932) · [demo.ll](../lab/demo.ll) |
-| 4 · 优化与 JIT | 运行函数优化流水线，用 ORC JIT 执行顶层表达式。`reuse(3) = 25` | [JIT 实验](../llvm%20ir%20tests/reuse-jit-demo.ll) |
+| 4 · 优化与 JIT | 运行函数优化流水线，用 ORC JIT 执行顶层表达式。`reuse(3) = 25` | [JIT 实验](../llvm-ir-tests/reuse-jit-demo.ll) |
 | 5 · 控制流 | 为 `if` 和 `for` 建立基本块，按实际前驱为分支结果构造 PHI | [条件分支](../main.cpp#L983) · [循环](../main.cpp#L1025) |
-| 6 · 自定义运算符 | 实现一元、二元运算符和自定义优先级，用 Mandelbrot 示例组合递归与循环 | [mandel.ks](../llvm%20ir%20tests/mandel.ks) |
-| 7 · 可变变量 | 支持赋值、`var … in` 和作用域恢复。`sumto(4) = 10` | [sum.ks](../llvm%20ir%20tests/sum.ks) · [提升前](../llvm%20ir%20tests/sum.before.ll) · [提升后](../llvm%20ir%20tests/sum.ssa.ll) |
+| 6 · 自定义运算符 | 实现一元、二元运算符和自定义优先级，用 Mandelbrot 示例组合递归与循环 | [mandel.ks](../llvm-ir-tests/mandel.ks) |
+| 7 · 可变变量 | 支持赋值、`var … in` 和作用域恢复。`sumto(4) = 10` | [sum.ks](../llvm-ir-tests/sum.ks) · [提升前](../llvm-ir-tests/sum.before.ll) · [提升后](../llvm-ir-tests/sum.ssa.ll) |
 
-**两种 PHI 的来源。** 第 5 章的 `IfExprAST::codegen()` 为表达式结果直接创建 PHI。第 7 章先用 `alloca / load / store` 表示可变变量，再由 `mem2reg` 在循环头为 `i` 和 `total` 插入 PHI。更小的分支对照见 [choose.ll](../llvm%20ir%20tests/choose.ll) 和 [choose.ssa.ll](../llvm%20ir%20tests/choose.ssa.ll)。
+**两种 PHI 的来源。** 第 5 章的 `IfExprAST::codegen()` 为表达式结果直接创建 PHI。第 7 章先用 `alloca / load / store` 表示可变变量，再由 `mem2reg` 在循环头为 `i` 和 `total` 插入 PHI。更小的分支对照见 [choose.ll](../llvm-ir-tests/choose.ll) 和 [choose.ssa.ll](../llvm-ir-tests/choose.ssa.ll)。
 
 ## 第 8 章 · 从 JIT 到目标文件
 
 [官方第 8 章](https://llvm.org/docs/tutorial/MyFirstLanguageFrontend/LangImpl08.html) 演示本机编译。[手册的交叉编译实验](./Kaleidoscope-LLVM前端动手学习手册.md#第-8-章-生成目标文件与交叉编译) 用同一个 `weigh(x y)` 对比两个后端。
 
-- [x] **8.1 保留完整模块。** 从 JIT 切换到 AOT 后，编译 `llvm ir tests/sum.ks` 时，`MainLoop()` 读到 EOF 后的模块同时包含 `binary:` 和 `sumto` 的定义。
+- [x] **8.1 保留完整模块。** 从 JIT 切换到 AOT 后，编译 `llvm-ir-tests/sum.ks` 时，`MainLoop()` 读到 EOF 后的模块同时包含 `binary:` 和 `sumto` 的定义。
 - [x] **8.2～8.3 选择后端。** [驱动](../main.cpp#L1290) 注册后端，解析 `--target=<triple>`，用 `lookupTarget` 查找后端，再用 `createTargetMachine` 创建目标机器。省略参数时使用宿主，`--target=` 和未知架构均以状态码 1 退出。
 - [x] **8.4 配置模块。** 在 [InitializeModuleAndManagers](../main.cpp#L884) 中设置 Triple 和 DataLayout，再进入解析循环。这样每个函数的优化 Pass 都能看到目标布局。
 - [x] **8.5 写出目标文件。** [函数优化](../main.cpp#L902) 使用 New Pass Manager。[文件输出](../main.cpp#L1391) 这条路径用 `addPassesToEmitFile` 配置 Legacy Pass Manager，再对完整模块调用 `run`，把 `output.o` 写到进程工作目录。
@@ -109,15 +109,15 @@
 [weigh(x y)](../lab/demo.ks) 计算 `x + y * 2`。这块板子的指令集没有 F、D 扩展。对 [demo.ll](../lab/demo.ll) 运行 `llc -O2` 后，汇编中出现两次 `call __adddf3`。按 `weigh(3, 4)` 手算，第一次算 `4 + 4 = 8`，第二次算 `3 + 8 = 11`。
 
 - **传参和栈帧。** 每个 `double` 占两个 32 位寄存器。按低位、高位的顺序，`x` 在 `(a0, a1)`，`y` 在 `(a2, a3)`，结果在 `(a0, a1)`。第一次调用前将 `x` 存入 `(s1, s0)`。函数用 16 字节栈帧保存 `ra`、`s0` 和 `s1` 的原值。
-- **查找实现。** `nm` 在 `weigh.o` 中显示 `U __adddf3`（待解析的引用），在匹配当前指令集和 ABI 的 `libgcc.a` 中找到 `adddf3.o:00000000 T __adddf3`（函数定义）。用 `ar` 提取到 `risc-v lab/adddf3.o`。这里的零是节内偏移，最终地址要等链接后才能确定。
+- **查找实现。** `nm` 在 `weigh.o` 中显示 `U __adddf3`（待解析的引用），在匹配当前指令集和 ABI 的 `libgcc.a` 中找到 `adddf3.o:00000000 T __adddf3`（函数定义）。用 `ar` 提取到 `riscv-lab/adddf3.o`。这里的零是节内偏移，最终地址要等链接后才能确定。
 - **对阶和舍入。** 从 IEEE 754 的符号、指数和尾数字段追踪 `3.0 + 8.0`。指数差为 `1024 - 1026 = -2`，沿 `.L3 → .L18` 恢复 `3.0` 的隐藏位，将有效数右移 2 位对阶。运算中为舍入预留保护位、舍入位和粘滞位（G、R、S）。
 - **用 32 位指令处理 64 位数据。** `sll / srl / or` 完成跨寄存器移位，`snez / or` 将移出部分是否含有 1 记入粘滞位。读到 `.L25` 时，用 `sltu` 比较低 32 位的和与原加数，若和更小，就向高 32 位进 1。
 
 ### 首次实机验证
 
-- [x] **编译和链接。** 用 `llc` 将 [demo.ll](../lab/demo.ll) 编译成 `risc-v lab/weigh.o`。[main 组件](../risc-v%20lab/weigh_c6/main/CMakeLists.txt) 将它和 `main.c.obj` 一起打包进 `libmain.a`。第一次链接报 `undefined reference to weigh`，将误写的 `WEIGHT_OBJ` 改回 `WEIGH_OBJ` 后通过。
-- [x] **核对调用路径。** [ESP-IDF 工程](../risc-v%20lab/weigh_c6/CMakeLists.txt) 生成了 `weight_c6.elf` 和 `weight_c6.bin`。本次 ELF 中，`app_main` 调用 `weigh`（`0x42007d1e`），两次 `__adddf3` 调用都指向芯片 ROM 的 `0x400009f4`。前面提取的 `adddf3.o` 用于反汇编学习。
-- [x] **烧录和运行。** [app_main](../risc-v%20lab/weigh_c6/main/main.c#L7) 使用实参 `3.5` 和 `4.5`。串口结果与 `3.5 + 4.5 × 2 = 12.5` 一致，函数正常返回。
+- [x] **编译和链接。** 用 `llc` 将 [demo.ll](../lab/demo.ll) 编译成 `riscv-lab/weigh.o`。[main 组件](../riscv-lab/weigh_c6/main/CMakeLists.txt) 将它和 `main.c.obj` 一起打包进 `libmain.a`。第一次链接报 `undefined reference to weigh`，将误写的 `WEIGHT_OBJ` 改回 `WEIGH_OBJ` 后通过。
+- [x] **核对调用路径。** [ESP-IDF 工程](../riscv-lab/weigh_c6/CMakeLists.txt) 生成了 `weight_c6.elf` 和 `weight_c6.bin`。本次 ELF 中，`app_main` 调用 `weigh`（`0x42007d1e`），两次 `__adddf3` 调用都指向芯片 ROM 的 `0x400009f4`。前面提取的 `adddf3.o` 用于反汇编学习。
+- [x] **烧录和运行。** [app_main](../riscv-lab/weigh_c6/main/main.c#L7) 使用实参 `3.5` 和 `4.5`。串口结果与 `3.5 + 4.5 × 2 = 12.5` 一致，函数正常返回。
 
 ```text
 I (220) main_task: Calling app_main()
@@ -126,6 +126,25 @@ I (220) main_task: Returned from app_main()
 ```
 
 启动时检测到 16 MB Flash，固件镜像头配置为 2 MB。系统按 2 MB 使用，容量提示未影响本次运行。
+
+### 从 IR 到固件
+
+从仓库根目录运行。[main 组件](../riscv-lab/weigh_c6/main/CMakeLists.txt) 直接链接仓库中的 `riscv-lab/weigh.o`。要验证它的来源，可以用 LLVM 23.1.4 从 [demo.ll](../lab/demo.ll) 重新生成一份，放在 `build/` 下比较。两份文件相同时，`cmp` 成功退出且没有输出。
+
+```bash
+mkdir -p build
+llc -O2 -mtriple=riscv32-unknown-elf -mattr=+m,+a,+c,+zicsr,+zifencei \
+    -target-abi=ilp32 -filetype=obj lab/demo.ll -o build/weigh-rv32.o
+cmp build/weigh-rv32.o riscv-lab/weigh.o
+```
+
+修改 IR 后，若要让固件使用新实现，将上面 `llc` 的输出路径改为 `riscv-lab/weigh.o`，再按 [README 的构建步骤](../README.md#构建-esp32-c6-固件)生成固件。CMake 会记录源码的绝对路径，目录改名后使用新的 `build/esp32c6/`，避免复用旧缓存。
+
+**烧录会覆盖板上的引导程序、分区表和应用。** 确认可以覆盖，且端口与本次连接的开发板匹配后，在已激活 ESP-IDF 的同一个终端里执行。下面使用首次实验的端口，按 `Ctrl + ]` 退出串口监视器。
+
+```bash
+idf.py -C riscv-lab/weigh_c6 -B "$PWD/build/esp32c6" -p /dev/ttyACM1 flash monitor
+```
 
 <details>
 <summary>复查 RV32 汇编、库符号和进位指令</summary>
@@ -142,7 +161,7 @@ llc -O2 -mtriple=riscv32-unknown-elf -mattr=+m,+a,+c,+zicsr,+zifencei \
 march=rv32imac_zicsr_zifencei_zaamo_zalrsc
 libgcc=$(riscv32-esp-elf-gcc -march="$march" -mabi=ilp32 -print-libgcc-file-name)
 riscv32-esp-elf-nm -A --defined-only "$libgcc" | grep -w __adddf3
-fpdir="$PWD/risc-v lab"
+fpdir="$PWD/riscv-lab"
 mkdir -p "$fpdir"
 if [ ! -f "$fpdir/adddf3.o" ]; then
     (cd "$fpdir" && riscv32-esp-elf-ar x "$libgcc" adddf3.o)

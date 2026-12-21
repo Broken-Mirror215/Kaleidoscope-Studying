@@ -326,12 +326,12 @@ rg -n 'alloca|load |store |phi ' sum.before.ll sum.ssa.ll
 
 ### 8.1 从 JIT 切换到 AOT
 
-先用 [sum.ks](../llvm%20ir%20tests/sum.ks) 追一次模块的所有权。第 7 章的 `HandleDefinition()` 把模块交给 JIT，随后创建空模块。对照[官方 §8.7 的顶层驱动](https://llvm.org/docs/tutorial/MyFirstLanguageFrontend/LangImpl08.html#full-code-listing)，调整它和 `HandleTopLevelExpression()`，保留已生成的 IR，停止即时求值。
+先用 [sum.ks](../llvm-ir-tests/sum.ks) 追一次模块的所有权。第 7 章的 `HandleDefinition()` 把模块交给 JIT，随后创建空模块。对照[官方 §8.7 的顶层驱动](https://llvm.org/docs/tutorial/MyFirstLanguageFrontend/LangImpl08.html#full-code-listing)，调整它和 `HandleTopLevelExpression()`，保留已生成的 IR，停止即时求值。
 
 **第一步验收**　下面的命令只看 EOF 时 `TheModule->print` 打印的完整模块。先跑第 7 章，再把程序路径换成自己编译的第 8 章版本。改完后应能同时找到 `binary:` 和 `sumto` 两个函数定义。暂时保留为模块提供数据布局的 JIT 初始化，到 8.4 再替换。
 
 ```bash
-./kaleidoscope-ch/kaleidoscope-ch7 < "llvm ir tests/sum.ks" 2>&1 | sed -n '/^source_filename/,$p'
+./kaleidoscope-ch/kaleidoscope-ch7 < llvm-ir-tests/sum.ks 2>&1 | sed -n '/^source_filename/,$p'
 ```
 
 ### 8.2 选择目标并注册后端

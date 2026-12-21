@@ -1,34 +1,39 @@
-# LLVM系统学习初步方向
+# LLVM 系统学习路线
 
 **学习路线**　Kaleidoscope 前端与交叉编译 → 编写第一个 LLVM Pass → LLVM IR Lab → MLIR Toy → 编译器优化专题
 
-**当前进度（2026-12-15）**　已完成第 1～7 章。接下来学[手册第 8 章 · 生成目标文件与交叉编译](./Kaleidoscope-LLVM前端动手学习手册.md#第-8-章-生成目标文件与交叉编译)。第一步改造 [main.cpp](../main.cpp) 的顶层驱动，让 [sum.ks](../llvm%20ir%20tests/sum.ks) 的两个函数定义在读到 EOF 时仍留在同一个模块里。
+**阶段总结（2026-12-21）**　已完成 Kaleidoscope 第 1～9 章和 [ESP32-C6 实机实验](./Progress.md#首次实机验证)。这一阶段以串口输出 `result is 12.5` 收尾。第 10 章的全局变量练习保留为选做题，第二至第五部分是后续可选方向。
 
 ## 一、Kaleidoscope · 从源码到 LLVM IR 和目标文件
 
 以[本地动手学习手册](./Kaleidoscope-LLVM前端动手学习手册.md)为主线，按 [LLVM 官方教程](https://llvm.org/docs/tutorial/index.html) 的顺序分段手写。每次用一个小程序验证改动，保留输入和关键 IR。
 
-- [x] 第 1～6 章。完成词法分析、解析与 AST、IR 生成、优化与 JIT、控制流和自定义运算符。用 [mandel.ks](../llvm%20ir%20tests/mandel.ks) 验证递归和嵌套循环。
-- [x] 第 7 章预备实验。对照 [choose.ll](../llvm%20ir%20tests/choose.ll) 和 [choose.ssa.ll](../llvm%20ir%20tests/choose.ssa.ll)，看两条分支上的 `store` 如何变成汇合块里的一条 `phi`。
-- [x] 第 7 章。完成可变变量、赋值、`var ... in` 和 `PromotePass`。`sumto(4)` 得到 10。对照 [sum.before.ll](../llvm%20ir%20tests/sum.before.ll) 和 [sum.ssa.ll](../llvm%20ir%20tests/sum.ssa.ll)，追踪 `i` 和 `total` 的两条 PHI。
+- [x] 第 1～6 章。完成词法分析、解析与 AST、IR 生成、优化与 JIT、控制流和自定义运算符。用 [mandel.ks](../llvm-ir-tests/mandel.ks) 验证递归和嵌套循环。
+- [x] 第 7 章预备实验。对照 [choose.ll](../llvm-ir-tests/choose.ll) 和 [choose.ssa.ll](../llvm-ir-tests/choose.ssa.ll)，看两条分支上的 `store` 如何变成汇合块里的一条 `phi`。
+- [x] 第 7 章。完成可变变量、赋值、`var ... in` 和 `PromotePass`。`sumto(4)` 得到 10。对照 [sum.before.ll](../llvm-ir-tests/sum.before.ll) 和 [sum.ssa.ll](../llvm-ir-tests/sum.ssa.ll)，追踪 `i` 和 `total` 的两条 PHI。
 
 ### 第 8 章 · 在 x86-64 上交叉编译到 RISC-V
 
-[官方第 8 章](https://llvm.org/docs/tutorial/MyFirstLanguageFrontend/LangImpl08.html) 用宿主目标演示生成对象文件。这里用同一个 `weigh(x y)` 贯穿本机编译和交叉编译。先用 `llc` 做对照，再让自己手写的编译器生成两种目标文件。
+[手册第 8 章](./Kaleidoscope-LLVM前端动手学习手册.md#第-8-章-生成目标文件与交叉编译)用同一个 `weigh(x y)` 贯穿本机编译和交叉编译。本章为 RV64 Linux 生成目标文件，核对了 ELF 文件头和反汇编。后来上板运行的是单独生成的 RV32 固件。第 8 章的代码可从[实验复现记录](./Progress.md#第-8-章实验复现)找回。
 
-- [ ] **8.1 从 JIT 到 AOT**　调整 `HandleDefinition` 和 `HandleTopLevelExpression`，在 EOF 检查完整模块。
-- [ ] **8.2 选择目标**　区分宿主与目标，注册 X86 和 RISCV 后端，用 `TargetRegistry` 查找两个 triple 对应的目标。
-- [ ] **8.3 创建 TargetMachine**　比较 CPU、指令集扩展和 ABI。用 `weigh` 观察浮点运算怎样实现、参数怎样传递。
-- [ ] **8.4 配置模块**　按所选目标设置 triple 和 `DataLayout`，检查 RISC-V 模块是否还沿用本机 JIT 的布局。
-- [ ] **8.5 生成目标文件**　跟踪 `addPassesToEmitFile` 和代码生成管线，写出 `output.o`，检查架构和 `weigh` 符号。
-- [ ] **8.6 本机链接**　用 C 调用 x86-64 版本的 `weigh(3, 4)`，验证输出为 11。
-- [ ] **交叉编译验收**　给编译器加入 `--target`，默认使用宿主。用同一份源码分别生成 `EM_X86_64` 和 `EM_RISCV` 目标文件，核对 RISC-V 的 `lp64d` ABI。
-- [ ] **后端对照**　从同一份 IR 出发，对照两种架构指令选择后的 MIR 与反汇编，解释 `y * 2` 在哪里变成了加法。
+- [x] **8.1 从 JIT 到 AOT**　调整顶层驱动，[sum.ks](../llvm-ir-tests/sum.ks) 的两个函数定义在 EOF 时仍保留在同一个模块中。
+- [x] **8.2 选择目标**　注册后端，用 `TargetRegistry` 查找两个 triple 对应的目标。
+- [x] **8.3 创建 TargetMachine**　区分 CPU、指令集扩展和 ABI。比较 `lp64` 和 `lp64d` 的浮点参数传递方式。
+- [x] **8.4 配置模块**　在函数优化前设置所选目标的 triple 和 `DataLayout`。
+- [x] **8.5 生成目标文件**　用 `addPassesToEmitFile` 配置代码生成流程，检查 `output.o` 的架构和 `weigh` 符号。
+- [x] **8.6 本机链接**　从 [C 程序](../lab/call.c) 调用 x86-64 版本的 `weigh(3, 4)`，输出 `11`。
+- [x] **交叉编译验收**　用 `--target` 选择目标，同一份源码生成了 `EM_X86_64` 和 `EM_RISCV` 目标文件。
+- [x] **后端对照**　从 [demo.ll](../lab/demo.ll) 出发，对照两种架构的 MIR 和反汇编。在 `-O2` 下，指令选择结束时已能看到 `y + y`。
 
-### 第 9～10 章 · 调试与语言扩展
+### 第 9 章与 ESP32-C6 实验
 
-- [ ] 第 9 章。沿用第 8 章的本机 C 调用方，用调试器在 `weigh` 的乘加表达式处停下，查看 `x = 3` 和 `y = 4`。
-- [ ] 第 10 章选做。按手册独立实现全局变量，检查同名形参能否遮蔽全局变量。
+- [x] **源码级调试**　在 [main.cpp](../main.cpp#L1152) 中记录函数、形参和指令位置。用 LLDB 在 `weigh` 的乘加表达式处读到 `x = 3` 和 `y = 4`，并验证行号随源码移动。
+- [x] **RV32 交叉编译**　用 `llc` 和 `ilp32` ABI 生成 [weigh.o](../riscv-lab/weigh.o)。从两次 `__adddf3` 调用追踪软件浮点加法，在固件中确认调用目标为芯片 ROM。
+- [x] **实机验证**　把目标文件链接进 [ESP-IDF 工程](../riscv-lab/weigh_c6/)。[app_main](../riscv-lab/weigh_c6/main/main.c#L7) 调用 `weigh(3.5, 4.5)`，ESP32-C6 的串口输出 `result is 12.5`。
+
+### 第 10 章选做
+
+- [ ] 按[手册第 10 章](./Kaleidoscope-LLVM前端动手学习手册.md#第-10-章-独立加一个全局变量)独立实现全局变量，检查同名形参能否遮蔽全局变量。
 
 ## 二、Writing an LLVM Pass · 从使用 Pass 到编写 Pass
 

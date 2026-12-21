@@ -1,0 +1,5 @@
+/.vscode/settings.json
+/build/
+/riscv-lab/adddf3.o
+/riscv-lab/weigh_c6/build/
+/riscv-lab/weigh_c6/sdkconfig.old
