@@ -2,15 +2,15 @@
 
 **学习路线**　Kaleidoscope 前端与交叉编译 → 编写第一个 LLVM Pass → LLVM IR Lab → MLIR Toy → 编译器优化专题
 
-**当前进度（2026-12-15）**　已完成第 1～7 章。接下来学[手册第 8 章 · 生成目标文件与交叉编译](./Kaleidoscope-LLVM前端动手学习手册.md#第-8-章-生成目标文件与交叉编译)。第一步改造 [main.cpp](./main.cpp) 的顶层驱动，让 [sum.ks](./tests/sum.ks) 的两个函数定义在读到 EOF 时仍留在同一个模块里。
+**当前进度（2026-12-15）**　已完成第 1～7 章。接下来学[手册第 8 章 · 生成目标文件与交叉编译](./Kaleidoscope-LLVM前端动手学习手册.md#第-8-章-生成目标文件与交叉编译)。第一步改造 [main.cpp](../main.cpp) 的顶层驱动，让 [sum.ks](../llvm%20ir%20tests/sum.ks) 的两个函数定义在读到 EOF 时仍留在同一个模块里。
 
 ## 一、Kaleidoscope · 从源码到 LLVM IR 和目标文件
 
 以[本地动手学习手册](./Kaleidoscope-LLVM前端动手学习手册.md)为主线，按 [LLVM 官方教程](https://llvm.org/docs/tutorial/index.html) 的顺序分段手写。每次用一个小程序验证改动，保留输入和关键 IR。
 
-- [x] 第 1～6 章。完成词法分析、解析与 AST、IR 生成、优化与 JIT、控制流和自定义运算符。用 [mandel.ks](./tests/mandel.ks) 验证递归和嵌套循环。
-- [x] 第 7 章预备实验。对照 [choose.ll](./tests/choose.ll) 和 [choose.ssa.ll](./tests/choose.ssa.ll)，看两条分支上的 `store` 如何变成汇合块里的一条 `phi`。
-- [x] 第 7 章。完成可变变量、赋值、`var ... in` 和 `PromotePass`。`sumto(4)` 得到 10。对照 [sum.before.ll](./tests/sum.before.ll) 和 [sum.ssa.ll](./tests/sum.ssa.ll)，追踪 `i` 和 `total` 的两条 PHI。
+- [x] 第 1～6 章。完成词法分析、解析与 AST、IR 生成、优化与 JIT、控制流和自定义运算符。用 [mandel.ks](../llvm%20ir%20tests/mandel.ks) 验证递归和嵌套循环。
+- [x] 第 7 章预备实验。对照 [choose.ll](../llvm%20ir%20tests/choose.ll) 和 [choose.ssa.ll](../llvm%20ir%20tests/choose.ssa.ll)，看两条分支上的 `store` 如何变成汇合块里的一条 `phi`。
+- [x] 第 7 章。完成可变变量、赋值、`var ... in` 和 `PromotePass`。`sumto(4)` 得到 10。对照 [sum.before.ll](../llvm%20ir%20tests/sum.before.ll) 和 [sum.ssa.ll](../llvm%20ir%20tests/sum.ssa.ll)，追踪 `i` 和 `total` 的两条 PHI。
 
 ### 第 8 章 · 在 x86-64 上交叉编译到 RISC-V
 

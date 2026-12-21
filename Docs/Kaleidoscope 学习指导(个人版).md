@@ -17,7 +17,7 @@
 
 ## 从第 7 章接到第 8 章
 
-1. **从模块所有权开始。** 用 [sum.ks](./tests/sum.ks) 跟踪第 7 章的 `std::move(TheModule)`。当第二个函数生成完毕时，第一个函数的定义在哪里？改成 AOT 后，再从 EOF 时的完整模块里找这两个定义。
+1. **从模块所有权开始。** 用 [sum.ks](../llvm%20ir%20tests/sum.ks) 跟踪第 7 章的 `std::move(TheModule)`。当第二个函数生成完毕时，第一个函数的定义在哪里？改成 AOT 后，再从 EOF 时的完整模块里找这两个定义。
 2. **把 SysY 的传参经验带回来。** 以前看整数参数时常追踪 `a0`、`a1`。这次 `weigh` 的参数都是 `double`。保持 RISC-V 浮点扩展不变，在 `lp64` 和 `lp64d` 之间切换，标出参数进入函数和结果返回时经过的寄存器。
 3. **从机器指令回看 IR。** 给 `weigh(3, 4)` 手算一遍寄存器里的值。若反汇编里找不到乘法，回到 `weigh.ll` 和指令选择后的 MIR，判断在哪个观察点已经出现了 `y + y`。
 
@@ -30,7 +30,7 @@ def net_sum(x y)
     x + y * 2;
 ```
 
-1. **从第 2 章的树出发。** 函数原型保存 `net_sum` 和形参 `x`、`y`。函数体的根是 `+`，左孩子是变量 `x`，右孩子是 `y * 2` 这棵乘法子树。这棵树可以沿着 `ParsePrototype()`、`ParseExpression()` 和创建 `BinaryExprAST` 的位置核对。[main.cpp](./main.cpp)
+1. **从第 2 章的树出发。** 函数原型保存 `net_sum` 和形参 `x`、`y`。函数体的根是 `+`，左孩子是变量 `x`，右孩子是 `y * 2` 这棵乘法子树。这棵树可以沿着 `ParsePrototype()`、`ParseExpression()` 和创建 `BinaryExprAST` 的位置核对。[main.cpp](../main.cpp)
 2. **用北大的经验预测输出。** 假设在 SysY 里把参数和返回值都写成 `int`，Koopa IR 会先用 `mul` 得到乘积，再让 `add` 使用这个结果，最后 `ret` 返回和。
 3. **第 3 章追同一个值。** Kaleidoscope 的数值类型是 `double`。乘法节点调用 `CreateFMul` 得到一个 `Value*`，加法节点拿它作为右操作数调用 `CreateFAdd`。读自己生成的 IR 时，圈出 `fmul` 的结果，再找它在 `fadd` 的哪个位置被使用。这就把熟悉的 AST 遍历和 LLVM 的 C++ 接口接起来了。[官方 §3.3 表达式代码生成](https://llvm.org/docs/tutorial/MyFirstLanguageFrontend/LangImpl03.html#expression-code-generation)
 

@@ -6,25 +6,25 @@
 
 | 章节 | 已完成的工作 | 回看位置 |
 | --- | --- | --- |
-| 1 · 词法分析 | 识别关键字、数值、注释和标识符，允许名字包含下划线 | [gettok](./main.cpp#L104) |
-| 2 · 解析与 AST | 用递归下降和运算符优先级建树。`x + y * 2` 的根是 `+`，右子树是 `y * 2` | [表达式解析](./main.cpp#L621) |
-| 3 · LLVM IR | 用 `IRBuilder` 生成函数、调用和算术指令，沿 `fmul → fadd → ret` 追踪结果 | [BinaryExprAST](./main.cpp#L932) · [demo.ll](./lab/demo.ll) |
-| 4 · 优化与 JIT | 运行函数优化流水线，用 ORC JIT 执行顶层表达式。`reuse(3) = 25` | [JIT 实验](./llvm%20ir%20tests/reuse-jit-demo.ll) |
-| 5 · 控制流 | 为 `if` 和 `for` 建立基本块，按实际前驱为分支结果构造 PHI | [条件分支](./main.cpp#L983) · [循环](./main.cpp#L1025) |
-| 6 · 自定义运算符 | 实现一元、二元运算符和自定义优先级，用 Mandelbrot 示例组合递归与循环 | [mandel.ks](./llvm%20ir%20tests/mandel.ks) |
-| 7 · 可变变量 | 支持赋值、`var … in` 和作用域恢复。`sumto(4) = 10` | [sum.ks](./llvm%20ir%20tests/sum.ks) · [提升前](./llvm%20ir%20tests/sum.before.ll) · [提升后](./llvm%20ir%20tests/sum.ssa.ll) |
+| 1 · 词法分析 | 识别关键字、数值、注释和标识符，允许名字包含下划线 | [gettok](../main.cpp#L104) |
+| 2 · 解析与 AST | 用递归下降和运算符优先级建树。`x + y * 2` 的根是 `+`，右子树是 `y * 2` | [表达式解析](../main.cpp#L621) |
+| 3 · LLVM IR | 用 `IRBuilder` 生成函数、调用和算术指令，沿 `fmul → fadd → ret` 追踪结果 | [BinaryExprAST](../main.cpp#L932) · [demo.ll](../lab/demo.ll) |
+| 4 · 优化与 JIT | 运行函数优化流水线，用 ORC JIT 执行顶层表达式。`reuse(3) = 25` | [JIT 实验](../llvm%20ir%20tests/reuse-jit-demo.ll) |
+| 5 · 控制流 | 为 `if` 和 `for` 建立基本块，按实际前驱为分支结果构造 PHI | [条件分支](../main.cpp#L983) · [循环](../main.cpp#L1025) |
+| 6 · 自定义运算符 | 实现一元、二元运算符和自定义优先级，用 Mandelbrot 示例组合递归与循环 | [mandel.ks](../llvm%20ir%20tests/mandel.ks) |
+| 7 · 可变变量 | 支持赋值、`var … in` 和作用域恢复。`sumto(4) = 10` | [sum.ks](../llvm%20ir%20tests/sum.ks) · [提升前](../llvm%20ir%20tests/sum.before.ll) · [提升后](../llvm%20ir%20tests/sum.ssa.ll) |
 
-**两种 PHI 的来源。** 第 5 章的 `IfExprAST::codegen()` 为表达式结果直接创建 PHI。第 7 章先用 `alloca / load / store` 表示可变变量，再由 `mem2reg` 在循环头为 `i` 和 `total` 插入 PHI。更小的分支对照见 [choose.ll](./llvm%20ir%20tests/choose.ll) 和 [choose.ssa.ll](./llvm%20ir%20tests/choose.ssa.ll)。
+**两种 PHI 的来源。** 第 5 章的 `IfExprAST::codegen()` 为表达式结果直接创建 PHI。第 7 章先用 `alloca / load / store` 表示可变变量，再由 `mem2reg` 在循环头为 `i` 和 `total` 插入 PHI。更小的分支对照见 [choose.ll](../llvm%20ir%20tests/choose.ll) 和 [choose.ssa.ll](../llvm%20ir%20tests/choose.ssa.ll)。
 
 ## 第 8 章 · 从 JIT 到目标文件
 
 [官方第 8 章](https://llvm.org/docs/tutorial/MyFirstLanguageFrontend/LangImpl08.html) 演示本机编译。[手册的交叉编译实验](./Kaleidoscope-LLVM前端动手学习手册.md#第-8-章-生成目标文件与交叉编译) 用同一个 `weigh(x y)` 对比两个后端。
 
 - [x] **8.1 保留完整模块。** 从 JIT 切换到 AOT 后，编译 `llvm ir tests/sum.ks` 时，`MainLoop()` 读到 EOF 后的模块同时包含 `binary:` 和 `sumto` 的定义。
-- [x] **8.2～8.3 选择后端。** [驱动](./main.cpp#L1290) 注册后端，解析 `--target=<triple>`，用 `lookupTarget` 查找后端，再用 `createTargetMachine` 创建目标机器。省略参数时使用宿主，`--target=` 和未知架构均以状态码 1 退出。
-- [x] **8.4 配置模块。** 在 [InitializeModuleAndManagers](./main.cpp#L884) 中设置 Triple 和 DataLayout，再进入解析循环。这样每个函数的优化 Pass 都能看到目标布局。
-- [x] **8.5 写出目标文件。** [函数优化](./main.cpp#L902) 使用 New Pass Manager。[文件输出](./main.cpp#L1391) 这条路径用 `addPassesToEmitFile` 配置 Legacy Pass Manager，再对完整模块调用 `run`，把 `output.o` 写到进程工作目录。
-- [x] **8.6 链接与交叉编译。** [call.c](./lab/call.c) 引用 `weigh`，目标文件定义 `weigh`。两种架构生成的 `.text` 分别与 `llc` 参考产物逐字节一致。
+- [x] **8.2～8.3 选择后端。** [驱动](../main.cpp#L1290) 注册后端，解析 `--target=<triple>`，用 `lookupTarget` 查找后端，再用 `createTargetMachine` 创建目标机器。省略参数时使用宿主，`--target=` 和未知架构均以状态码 1 退出。
+- [x] **8.4 配置模块。** 在 [InitializeModuleAndManagers](../main.cpp#L884) 中设置 Triple 和 DataLayout，再进入解析循环。这样每个函数的优化 Pass 都能看到目标布局。
+- [x] **8.5 写出目标文件。** [函数优化](../main.cpp#L902) 使用 New Pass Manager。[文件输出](../main.cpp#L1391) 这条路径用 `addPassesToEmitFile` 配置 Legacy Pass Manager，再对完整模块调用 `run`，把 `output.o` 写到进程工作目录。
+- [x] **8.6 链接与交叉编译。** [call.c](../lab/call.c) 引用 `weigh`，目标文件定义 `weigh`。两种架构生成的 `.text` 分别与 `llc` 参考产物逐字节一致。
 
 | 目标 | ELF 与调用约定 | 两个 `double` 实参 → 返回值 | 验收 |
 | --- | --- | --- | --- |
@@ -37,7 +37,7 @@
 
 ### 1. 乘法在哪里消失
 
-[demo.ll](./lab/demo.ll) 保留了 `fmul double %y, 2.0`。在本机 LLVM 23.1.4 上，`-O2` 的两个后端在指令选择结束时都已经算出了 `y + y`。观察 MIR 时要看 `body:`，文件顶部嵌入的 LLVM IR 仍会显示 `fmul`。
+[demo.ll](../lab/demo.ll) 保留了 `fmul double %y, 2.0`。在本机 LLVM 23.1.4 上，`-O2` 的两个后端在指令选择结束时都已经算出了 `y + y`。观察 MIR 时要看 `body:`，文件顶部嵌入的 LLVM IR 仍会显示 `fmul`。
 
 | 同一份输入 | x86-64 | RISC-V 64 |
 | --- | --- | --- |
@@ -50,17 +50,17 @@
 
 | 输入 | 刚算出 `y + y` 时仍要保留的值 | 默认 x86-64 结果 |
 | --- | --- | --- |
-| [weigh](./lab/demo.ks) · `x + y * 2` | `x`、`2y` | `xmm1` 可覆盖原来的 `y`，共用两个 XMM 寄存器 |
-| [keep](./lab/keep.ks) · `(x + y * 2) + y` | `x`、`y`、`2y` | `xmm1` 保留 `y`，`xmm2` 保存 `2y`，共用三个 XMM 寄存器 |
+| [weigh](../lab/demo.ks) · `x + y * 2` | `x`、`2y` | `xmm1` 可覆盖原来的 `y`，共用两个 XMM 寄存器 |
+| [keep](../lab/keep.ks) · `(x + y * 2) + y` | `x`、`y`、`2y` | `xmm1` 保留 `y`，`xmm2` 保存 `2y`，共用三个 XMM 寄存器 |
 
-- [weigh 分配前](./lab/x86-O3.mir#L74) → [分配后](./lab/x86-O3-regalloc.mir#L70)。双地址指令改写、寄存器合并、虚拟寄存器重写依次使 `COPY` 数量从 3 变成 5、3、0。Greedy 分配器先决定映射，`virtregrewriter` 再把它写入指令。
-- [keep 分配前](./lab/keep-O3.mir#L76) → [分配后](./lab/keep-O3-regalloc.mir#L71)。原始 `y` 和 `2y` 的活跃区间重叠。默认的双地址 `addsd` 需要一次复制。开启 `+avx` 后，`vaddsd` 能把结果直接写入第三个寄存器，复制消失，仍需三个寄存器。
+- [weigh 分配前](../lab/x86-O3.mir#L74) → [分配后](../lab/x86-O3-regalloc.mir#L70)。双地址指令改写、寄存器合并、虚拟寄存器重写依次使 `COPY` 数量从 3 变成 5、3、0。Greedy 分配器先决定映射，`virtregrewriter` 再把它写入指令。
+- [keep 分配前](../lab/keep-O3.mir#L76) → [分配后](../lab/keep-O3-regalloc.mir#L71)。原始 `y` 和 `2y` 的活跃区间重叠。默认的双地址 `addsd` 需要一次复制。开启 `+avx` 后，`vaddsd` 能把结果直接写入第三个寄存器，复制消失，仍需三个寄存器。
 
 ### 3. Spill、Reload 与红区（Red Zone）
 
-用 `-stress-regalloc=2` 模拟寄存器紧张的情况。`weigh` 用两个 XMM 寄存器就够了，`keep` 要把原始 `y` 暂存到 [8 字节的栈槽 `%stack.0`](./lab/keep-O3-spill.mir#L64)。在 [keep.ll](./lab/keep.ll) 中，`mem2reg` 已经消去了形参 `x` 和 `y` 的 `alloca`。这个新栈槽由后端在寄存器分配时引入，到 `prolog-epilog` 阶段才确定最终寻址方式。
+用 `-stress-regalloc=2` 模拟寄存器紧张的情况。`weigh` 用两个 XMM 寄存器就够了，`keep` 要把原始 `y` 暂存到 [8 字节的栈槽 `%stack.0`](../lab/keep-O3-spill.mir#L64)。在 [keep.ll](../lab/keep.ll) 中，`mem2reg` 已经消去了形参 `x` 和 `y` 的 `alloca`。这个新栈槽由后端在寄存器分配时引入，到 `prolog-epilog` 阶段才确定最终寻址方式。
 
-以 `keep(3, 4)` 为例，按顺序读[最终汇编](./lab/keep-O3-spill.s#L10)。
+以 `keep(3, 4)` 为例，按顺序读[最终汇编](../lab/keep-O3-spill.s#L10)。
 
 | 指令 | 值的去向 |
 | --- | --- |
@@ -88,10 +88,10 @@
 
 按[手册第 9 章](./Kaleidoscope-LLVM前端动手学习手册.md#第-9-章-把机器地址找回源代码行)完成了两个实验。
 
-- [x] **生成调试信息。** [词法器](./main.cpp#L80)记录行列，AST 保存位置。[DIBuilder](./main.cpp#L1152) 描述函数和形参，[DILocation](./main.cpp#L789) 把指令关联到源码位置。用 [fib.ks](./lab/fib.ks) 验证递归调用的 IR，`opt -passes=verify` 通过。
-- [x] **用断点验证行号和参数。** 驱动将[调试文件名固定为 `fib.ks`](./main.cpp#L1366)，因此在临时目录把 [demo.ks](./lab/demo.ks) 复制为 `fib.ks`。用 `llc -O0` 生成目标文件，`llvm-dwarfdump --verify` 通过。插入一个空行后，LLDB 的断点从第 2 行移到第 3 行，仍对应 `weigh + 12`。实际停下时读到 `x = 3`、`y = 4`，继续运行后 [C 调用方](./lab/call.c) 输出 `11`。
+- [x] **生成调试信息。** [词法器](../main.cpp#L80)记录行列，AST 保存位置。[DIBuilder](../main.cpp#L1152) 描述函数和形参，[DILocation](../main.cpp#L789) 把指令关联到源码位置。用 [fib.ks](../lab/fib.ks) 验证递归调用的 IR，`opt -passes=verify` 通过。
+- [x] **用断点验证行号和参数。** 驱动将[调试文件名固定为 `fib.ks`](../main.cpp#L1366)，因此在临时目录把 [demo.ks](../lab/demo.ks) 复制为 `fib.ks`。用 `llc -O0` 生成目标文件，`llvm-dwarfdump --verify` 通过。插入一个空行后，LLDB 的断点从第 2 行移到第 3 行，仍对应 `weigh + 12`。实际停下时读到 `x = 3`、`y = 4`，继续运行后 [C 调用方](../lab/call.c) 输出 `11`。
 
-当前 [main.cpp](./main.cpp#L1388) 调用 `finalize()` 后向标准错误输出带调试信息的 IR。函数优化和直接写出 `output.o` 的代码暂时停用。下面的 RV32 实验直接使用第 8 章保留的 [demo.ll](./lab/demo.ll)。
+当前 [main.cpp](../main.cpp#L1388) 调用 `finalize()` 后向标准错误输出带调试信息的 IR。函数优化和直接写出 `output.o` 的代码暂时停用。下面的 RV32 实验直接使用第 8 章保留的 [demo.ll](../lab/demo.ll)。
 
 ## ESP32-C6 实验
 
@@ -106,7 +106,7 @@
 
 ### 从 weigh 到软件浮点加法
 
-[weigh(x y)](./lab/demo.ks) 计算 `x + y * 2`。这块板子的指令集没有 F、D 扩展。对 [demo.ll](./lab/demo.ll) 运行 `llc -O2` 后，汇编中出现两次 `call __adddf3`。按 `weigh(3, 4)` 手算，第一次算 `4 + 4 = 8`，第二次算 `3 + 8 = 11`。
+[weigh(x y)](../lab/demo.ks) 计算 `x + y * 2`。这块板子的指令集没有 F、D 扩展。对 [demo.ll](../lab/demo.ll) 运行 `llc -O2` 后，汇编中出现两次 `call __adddf3`。按 `weigh(3, 4)` 手算，第一次算 `4 + 4 = 8`，第二次算 `3 + 8 = 11`。
 
 - **传参和栈帧。** 每个 `double` 占两个 32 位寄存器。按低位、高位的顺序，`x` 在 `(a0, a1)`，`y` 在 `(a2, a3)`，结果在 `(a0, a1)`。第一次调用前将 `x` 存入 `(s1, s0)`。函数用 16 字节栈帧保存 `ra`、`s0` 和 `s1` 的原值。
 - **查找实现。** `nm` 在 `weigh.o` 中显示 `U __adddf3`（待解析的引用），在匹配当前指令集和 ABI 的 `libgcc.a` 中找到 `adddf3.o:00000000 T __adddf3`（函数定义）。用 `ar` 提取到 `risc-v lab/adddf3.o`。这里的零是节内偏移，最终地址要等链接后才能确定。
@@ -115,9 +115,9 @@
 
 ### 首次实机验证
 
-- [x] **编译和链接。** 用 `llc` 将 [demo.ll](./lab/demo.ll) 编译成 `risc-v lab/weigh.o`。[main 组件](./risc-v%20lab/weigh_c6/main/CMakeLists.txt) 将它和 `main.c.obj` 一起打包进 `libmain.a`。第一次链接报 `undefined reference to weigh`，将误写的 `WEIGHT_OBJ` 改回 `WEIGH_OBJ` 后通过。
-- [x] **核对调用路径。** [ESP-IDF 工程](./risc-v%20lab/weigh_c6/CMakeLists.txt) 生成了 `weight_c6.elf` 和 `weight_c6.bin`。本次 ELF 中，`app_main` 调用 `weigh`（`0x42007d1e`），两次 `__adddf3` 调用都指向芯片 ROM 的 `0x400009f4`。前面提取的 `adddf3.o` 用于反汇编学习。
-- [x] **烧录和运行。** [app_main](./risc-v%20lab/weigh_c6/main/main.c#L7) 使用实参 `3.5` 和 `4.5`。串口结果与 `3.5 + 4.5 × 2 = 12.5` 一致，函数正常返回。
+- [x] **编译和链接。** 用 `llc` 将 [demo.ll](../lab/demo.ll) 编译成 `risc-v lab/weigh.o`。[main 组件](../risc-v%20lab/weigh_c6/main/CMakeLists.txt) 将它和 `main.c.obj` 一起打包进 `libmain.a`。第一次链接报 `undefined reference to weigh`，将误写的 `WEIGHT_OBJ` 改回 `WEIGH_OBJ` 后通过。
+- [x] **核对调用路径。** [ESP-IDF 工程](../risc-v%20lab/weigh_c6/CMakeLists.txt) 生成了 `weight_c6.elf` 和 `weight_c6.bin`。本次 ELF 中，`app_main` 调用 `weigh`（`0x42007d1e`），两次 `__adddf3` 调用都指向芯片 ROM 的 `0x400009f4`。前面提取的 `adddf3.o` 用于反汇编学习。
+- [x] **烧录和运行。** [app_main](../risc-v%20lab/weigh_c6/main/main.c#L7) 使用实参 `3.5` 和 `4.5`。串口结果与 `3.5 + 4.5 × 2 = 12.5` 一致，函数正常返回。
 
 ```text
 I (220) main_task: Calling app_main()
